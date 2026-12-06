@@ -1,0 +1,38 @@
+<IMPORT>MainLib<IMPORT>
+
+function<int> main() {
+    bytes b = bytes_from_string("hi");
+    b.append_char('!');
+    b.append_string(" ok");
+    print(b.length());
+    print(b[0]);
+    b[1] = 'I';
+    print(b.to_string());
+    b[6] = 'X';
+    print(b.length());
+    print(b[5]);
+    print(b[6]);
+    b.append_int(255, 10);
+    print(b.to_string());
+
+    bytes hex = bytes_alloc(0);
+    hex.append_int(255, 16);
+    hex.append_char(' ');
+    hex.append_int(-1, 16);
+    print(hex.to_string());
+    bytes other = bytes_from_string("AB");
+    hex.append_bytes(other);
+    print(hex.to_string());
+    print(hex.equals("ff ffffffffffffffffAB"));
+    print(hex.equals("ff"));
+
+    bytes zero = bytes_alloc(3);
+    zero[2] = 'q';
+    print(zero.length());
+    print(zero[2]);
+    print(int: zero[0]);
+
+    b.append_bytes(b);
+    print(b.length());
+    return 0;
+}

@@ -1,0 +1,4 @@
+function<int> main() {
+    bytes data = bytes_alloc(4);
+    return 0;
+}

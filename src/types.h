@@ -21,6 +21,7 @@ enum class TypeKind {
     Dynamic,
     Pointer,
     File,
+    Bytes,
     Vector,
     Struct
 };
@@ -63,6 +64,7 @@ struct Type {
             case TypeKind::Pointer: return 8;
             case TypeKind::Dynamic: return 16;
             case TypeKind::File: return 8;
+            case TypeKind::Bytes: return 8;
             case TypeKind::Vector: return 8;
             // A struct or class value is a handle to heap storage, exactly like
             // Vector and file. That keeps the ABI, word counts and dynamic
@@ -92,6 +94,7 @@ TypePtr utf16Type();
 TypePtr charType();
 TypePtr dynamicType();
 TypePtr fileType();
+TypePtr bytesType();
 TypePtr pointerTo(TypePtr pointee);
 TypePtr vectorOf(TypePtr element);
 // Struct types are interned by name: every reference to `Mouse` shares one

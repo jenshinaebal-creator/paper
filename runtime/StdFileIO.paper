@@ -1,0 +1,158 @@
+<C_IMPORT>stdio.h<C_IMPORT>
+<C_IMPORT>stdlib.h<C_IMPORT>
+<C_IMPORT>string.h<C_IMPORT>
+<C_IMPORT>stdint.h<C_IMPORT>
+<C_IMPORT>"paper_runtime_types.h"<C_IMPORT>
+
+// ---------------------------------------------------------------------------
+// StdFileIO helpers. File handles are NUL-terminated path strings allocated by
+// file.open, exactly like the C++ runtime, so the metadata and user-visible
+// handle semantics stay identical.
+// ---------------------------------------------------------------------------
+
+__C__function<string> file_rt_path(int64: handle) {
+    const char *path = (const char *)(uintptr_t)handle;
+    if (!path || path[0] == '\0') main_rt_fail("file: handle is not open");
+    return (char *)path;
+}
+
+__C__function<int64> file_rt_open(string: name) {
+    if (!name) main_rt_fail("file.open: null file name");
+    FILE *probe = fopen(name, "ab");
+    if (!probe) main_rt_fail("file.open: cannot open file");
+    fclose(probe);
+    size_t length = strlen(name);
+    char *path = (char *)malloc(length + 1);
+    if (!path) main_rt_fail("file.open: out of memory");
+    memcpy(path, name, length + 1);
+    return (int64_t)(uintptr_t)path;
+}
+
+__C__function<int64> file_rt_append(int64: handle, int64: tag, int64: payload) {
+    const char *path = file_rt_path(handle);
+    FILE *out = fopen(path, "ab");
+    if (!out) main_rt_fail("file.append: cannot open file");
+    main_rt_write_stream((int64_t)(uintptr_t)out, tag, payload);
+    fclose(out);
+    return handle;
+}
+
+__C__function<int64> file_rt_write(int64: handle, int64: tag, int64: payload) {
+    const char *path = file_rt_path(handle);
+    FILE *out = fopen(path, "wb");
+    if (!out) main_rt_fail("file.write: cannot open file");
+    main_rt_write_stream((int64_t)(uintptr_t)out, tag, payload);
+    fclose(out);
+    return handle;
+}
+
+__C__function<int64> file_rt_read(int64: handle, string*: buffer) {
+    char *target = (char *)buffer;
+    if (!target) main_rt_fail("file.read: null buffer");
+    const char *path = file_rt_path(handle);
+    FILE *in = fopen(path, "rb");
+    if (!in) main_rt_fail("file.read: cannot open file");
+    size_t count = fread(target, 1, 4095, in);
+    target[count] = '\0';
+    fclose(in);
+    return (int64_t)count;
+}
+
+__C__function<int64> file_rt_size(int64: handle) {
+    const char *path = file_rt_path(handle);
+    FILE *in = fopen(path, "rb");
+    if (!in) main_rt_fail("file.size: cannot open file");
+    if (fseek(in, 0, SEEK_END) != 0) {
+        fclose(in);
+        main_rt_fail("file.size: cannot seek");
+    }
+    long offset = ftell(in);
+    fclose(in);
+    if (offset < 0) main_rt_fail("file.size: cannot determine size");
+    return (int64_t)offset;
+}
+
+__C__function<int64> file_rt_read_at(int64: handle, int64: offset, int64: length) {
+    if (offset < 0) main_rt_fail("file.read_at: offset must be >= 0");
+    if (length < 0 || length > PAPER_MAX_ALLOCATION)
+        main_rt_fail("file.read_at: length must be between 0 and 67108864 bytes");
+    const char *path = file_rt_path(handle);
+    FILE *in = fopen(path, "rb");
+    if (!in) main_rt_fail("file.read_at: cannot open file");
+    if (fseek(in, (long)offset, SEEK_SET) != 0) {
+        fclose(in);
+        main_rt_fail("file.read_at: cannot seek");
+    }
+    int64_t bytesHandle = main_rt_bytes_alloc(length);
+    PaperRtBytes *bytes = (PaperRtBytes *)(uintptr_t)bytesHandle;
+    size_t count = fread(bytes->data, 1, (size_t)length, in);
+    int failed = ferror(in) != 0;
+    fclose(in);
+    if (failed) main_rt_fail("file.read_at: read failed");
+    bytes->length = (int64_t)count;
+    return bytesHandle;
+}
+
+__C__function<int64> file_rt_write_bytes(int64: handle, int64: data) {
+    const char *path = file_rt_path(handle);
+    PaperRtBytes *bytes = (PaperRtBytes *)(uintptr_t)data;
+    if (!bytes) main_rt_fail("file.write_bytes: null bytes handle");
+    FILE *out = fopen(path, "wb");
+    if (!out) main_rt_fail("file.write_bytes: cannot open file");
+    size_t written = bytes->length > 0
+                         ? fwrite(bytes->data, 1, (size_t)bytes->length, out)
+                         : 0;
+    int ok = fclose(out) == 0 && written == (size_t)bytes->length;
+    if (!ok) main_rt_fail("file.write_bytes: write failed");
+    return handle;
+}
+
+__C__function<int64> file_rt_append_bytes(int64: handle, int64: data) {
+    const char *path = file_rt_path(handle);
+    PaperRtBytes *bytes = (PaperRtBytes *)(uintptr_t)data;
+    if (!bytes) main_rt_fail("file.append_bytes: null bytes handle");
+    FILE *out = fopen(path, "ab");
+    if (!out) main_rt_fail("file.append_bytes: cannot open file");
+    size_t written = bytes->length > 0
+                         ? fwrite(bytes->data, 1, (size_t)bytes->length, out)
+                         : 0;
+    int ok = fclose(out) == 0 && written == (size_t)bytes->length;
+    if (!ok) main_rt_fail("file.append_bytes: write failed");
+    return handle;
+}
+
+// ---------------------------------------------------------------------------
+// Runtime symbols.
+// ---------------------------------------------------------------------------
+
+function<int64> file_open(string: name) {
+    return file_rt_open(name);
+};
+
+function<int64> file_append(int64: handle, int64: tag, int64: payload) {
+    return file_rt_append(handle, tag, payload);
+};
+
+function<int64> file_write(int64: handle, int64: tag, int64: payload) {
+    return file_rt_write(handle, tag, payload);
+};
+
+function<int64> file_read(int64: handle, string*: buffer) {
+    return file_rt_read(handle, buffer);
+};
+
+function<int64> file_size(int64: handle) {
+    return file_rt_size(handle);
+};
+
+function<int64> file_read_at(int64: handle, int64: offset, int64: length) {
+    return file_rt_read_at(handle, offset, length);
+};
+
+function<int64> file_write_bytes(int64: handle, int64: data) {
+    return file_rt_write_bytes(handle, data);
+};
+
+function<int64> file_append_bytes(int64: handle, int64: data) {
+    return file_rt_append_bytes(handle, data);
+};

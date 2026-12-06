@@ -60,7 +60,7 @@ bool Parser::isTypeWord(const std::string &word) {
            word == "int64" || word == "float" || word == "double" ||
            word == "string" || word == "wstring" || word == "strutf16" ||
            word == "char" || word == "dynamic" || word == "file" ||
-           word == "Vector";
+           word == "bytes" || word == "Vector";
 }
 
 bool Parser::isTypeName(const std::string &word) const {
@@ -82,6 +82,7 @@ TypePtr Parser::typeFromWord(const std::string &word) {
     if (word == "char") return types::charType();
     if (word == "dynamic") return types::dynamicType();
     if (word == "file") return types::fileType();
+    if (word == "bytes") return types::bytesType();
     return nullptr;
 }
 
@@ -150,6 +151,23 @@ void Parser::parseCImport(Program &program) {
 void Parser::parseCLib(Program &program) {
     const Token &name = advanceToken();
     program.cLibs.push_back(CLibDecl{name.text, name.line, name.col});
+}
+
+// `const int64 NAME = 123;` lives at top level, before or between functions.
+// The initializer is a literal or a constant expression; sema evaluates it and
+// inlines the value at every use.
+std::shared_ptr<ConstDecl> Parser::parseConst() {
+    const Token &start = advanceToken(); // const
+    auto decl = std::make_shared<ConstDecl>();
+    decl->line = start.line;
+    decl->col = start.col;
+    decl->type = parseType();
+    const Token &name = expect(Tok::Ident, "a constant name");
+    decl->name = name.text;
+    expect(Tok::Assign, "'=' after the constant name");
+    decl->init = parseExpression();
+    expectStatementEnd("constant declaration");
+    return decl;
 }
 
 std::shared_ptr<FunctionInfo> Parser::parseFunction() {
@@ -793,6 +811,10 @@ std::shared_ptr<Program> Parser::parse() {
         }
         if (checkWord("function")) {
             program->functions.push_back(parseFunction());
+            continue;
+        }
+        if (checkWord("const")) {
+            program->consts.push_back(parseConst());
             continue;
         }
         if (checkWord("__C__function")) {

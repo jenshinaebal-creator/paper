@@ -1,0 +1,14 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Sys<IMPORT>
+
+function<int> main() {
+    print(sys.env("PAPER_EXAMPLE_UNSET"));
+    print(sys.run("true"));
+    print(sys.run("false"));
+
+    bytes output = bytes_alloc(0);
+    int64 status = sys.run_capture("printf 'out\\n'; printf 'err\\n' 1>&2", output);
+    print(status);
+    print(output.to_string());
+    return 0;
+}

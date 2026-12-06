@@ -1,0 +1,108 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Vector<IMPORT>
+
+class IntMap {
+public Vector<string> keys;
+public Vector<int> values;
+
+public function<int> at(string: key) {
+    int i = 0;
+    while (i < keys.length()) {
+        if (keys[i] == key) {
+            return values[i];
+        }
+        i += 1;
+    }
+    return -1;
+}
+
+public function<void> set(string: key, int: value) {
+    int i = 0;
+    while (i < keys.length()) {
+        if (keys[i] == key) {
+            values[i] = value;
+            return;
+        }
+        i += 1;
+    }
+    keys.append(key);
+    values.append(value);
+}
+}
+
+class DynamicMap {
+public Vector<string> keys;
+public Vector<dynamic> values;
+
+public function<dynamic> at(string: key) {
+    int i = 0;
+    while (i < keys.length()) {
+        if (keys[i] == key) {
+            return values[i];
+        }
+        i += 1;
+    }
+    return 0;
+}
+
+public function<void> set(string: key, dynamic: value) {
+    int i = 0;
+    while (i < keys.length()) {
+        if (keys[i] == key) {
+            values[i] = value;
+            return;
+        }
+        i += 1;
+    }
+    keys.append(key);
+    values.append(value);
+}
+}
+
+struct Holder {
+    IntMap map;
+    function<IntMap> get() {
+        return map;
+    }
+}
+
+function<string> key_for(int: n) {
+    if (n == 0) { return "a"; }
+    if (n == 1) { return "b"; }
+    return "c";
+}
+
+function<int> main() {
+    IntMap m;
+    m["a"] = 10;
+    m["b"] = 20;
+    print(m["a"]);
+    print(m["b"]);
+    print(m["missing"]);
+    m["a"] += 5;
+    print(m["a"]);
+
+    int i = 0;
+    while (i < 3) {
+        m[key_for(i)] += 100;
+        i += 1;
+    }
+    print(m["a"]);
+    print(m["b"]);
+    print(m["c"]);
+
+    DynamicMap d;
+    d["one"] = 1;
+    d["two"] = "second";
+    d["pi"] = 3.5;
+    print(d["one"]);
+    print(d["two"]);
+    print(d["pi"]);
+    d["one"] += 4;
+    print(d["one"]);
+
+    Holder h;
+    h.map["nested"] = 7;
+    print(h.get()["nested"]);
+    return 0;
+}

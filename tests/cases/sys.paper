@@ -1,0 +1,13 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Sys<IMPORT>
+
+function<int> main() {
+    print(sys.env("PAPER_TEST_UNSET_XYZ"));
+    print(sys.env("PAPER_TEST_UNSET_XYZ") == "");
+    print(sys.run("true"));
+    print(sys.run("false"));
+    bytes out = bytes_alloc(0);
+    print(sys.run_capture("printf 'one\\ntwo\\n'; printf 'err\\n' 1>&2", out));
+    print(out.to_string());
+    return 0;
+}

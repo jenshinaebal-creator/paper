@@ -35,6 +35,10 @@ Run any example with:
 | `fibonacci.paper` | Recursion and `while`. |
 | `tour.paper` | Dynamic values, casting, strings, vectors, random numbers, file I/O. |
 | `vector.paper` | `Vector<int>`, indexing, append, length, nested vectors. |
+| `bytes.paper` | `bytes` buffers, binary-safe file `read_at`/`write_bytes`, `parse_int`, `parse_float`. |
+| `sys.paper` | `Sys`: environment lookup, shell exit codes, combined-output capture. |
+| `constants.paper` | Top-level `const` values inlined at use. |
+| `map.paper` | Map bracket sugar (`at`/`set`), compound updates and a self-referential linked list. |
 | `rnd.paper` | Integer and double `rnd` with a text buffer. |
 | `fileio.paper` | File handles, write/append/read, optional path from `argv[1]`. |
 | `inline_asm.paper` | Raw `inline__asm__` block with a direct `leave; ret` return. |

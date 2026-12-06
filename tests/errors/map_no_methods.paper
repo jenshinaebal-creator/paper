@@ -1,0 +1,11 @@
+<IMPORT>MainLib<IMPORT>
+
+struct Plain {
+    int value;
+}
+
+function<int> main() {
+    Plain p;
+    print(p["k"]);
+    return 0;
+}

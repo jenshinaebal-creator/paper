@@ -315,22 +315,24 @@ A body-less declaration binds the C symbol of the same name, so
 `__C__function<int> sprintf_double(...);` would fail to link — use a real C
 body (as above), a real C symbol, or a Paper wrapper.
 
-## 12. Parse a number from stdin (`atoi`)
+## 12. Parse a number from stdin (`parse_int`)
 
 ```paper
 <IMPORT>MainLib<IMPORT>
-<C_IMPORT>stdlib.h<C_IMPORT>
-
-__C__function<int> atoi(string: text);
 
 function<int> main() {
     string line = alloc(4096);
     input(line);
-    int value = atoi(line);
+    int value = parse_int(line, 10);   // aborts on malformed input
     print(value * 2);
     return 0;
 };
 ```
+
+`parse_int` also accepts `0x`/`0b` prefixes (`base` 0 auto-detects), `_`
+separators and an optional sign. `parse_float` handles fractions/exponents.
+For a non-aborting parse, keep using a C `atoi` wrapper — the runtime helpers
+fail closed with exit 1.
 
 ## 13. Library pair (functions)
 
@@ -549,6 +551,126 @@ range; `substr` clamps `[start, end)` to `[0, length]` and returns an empty
 string when `end <= start`; `str_find` returns `-1` when the byte is absent.
 A null `string*` aborts in `strlen` (exit 1).
 
+## 19. Bytes, numeric parsing and random-access files
+
+```paper
+<IMPORT>MainLib<IMPORT>
+<IMPORT>StdFileIO<IMPORT>
+
+function<int> main() {
+    bytes data = bytes_from_string("abc");
+    data.append_char('\0');
+    data.append_int(255, 16);
+    print(data.length());          // 7
+    print(data[0]);                // a
+    print(int: data[3]);           // 0
+
+    file f = file.open("/tmp/paper-bytes.bin");
+    f.write_bytes(data);
+    print(f.size());               // 7
+    bytes window = f.read_at(1, 2);
+    print(window.to_string());     // bc
+    bytes past = f.read_at(99, 4);
+    print(past.length());          // 0
+
+    print(parse_int("0xff", 0));   // 255
+    print(parse_int("-1_000", 10));// -1000
+    print(parse_float("1.5e2"));   // 150
+    return 0;
+}
+```
+
+## 20. Map sugar over `at`/`set`
+
+```paper
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Vector<IMPORT>
+
+class IntMap {
+public Vector<string> keys;
+public Vector<int> values;
+
+public function<int> at(string: key) {
+    int i = 0;
+    while (i < keys.length()) {
+        if (keys[i] == key) { return values[i]; }
+        i += 1;
+    }
+    return -1;
+}
+
+public function<void> set(string: key, int: value) {
+    int i = 0;
+    while (i < keys.length()) {
+        if (keys[i] == key) { values[i] = value; return; }
+        i += 1;
+    }
+    keys.append(key);
+    values.append(value);
+}
+}
+
+function<int> main() {
+    IntMap m;
+    m["a"] = 10;
+    m["a"] += 5;          // key evaluated once
+    print(m["a"]);        // 15
+    print(m["missing"]);  // -1
+    return 0;
+}
+```
+
+## 21. Shell commands, capture and environment
+
+```paper
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Sys<IMPORT>
+
+function<int> main() {
+    print(sys.env("PAPER_UNSET"));        // blank
+    print(sys.run("true"));               // 0
+    print(sys.run("false"));              // 1
+
+    bytes out = bytes_alloc(0);
+    print(sys.run_capture("echo out; echo err 1>&2", out));
+    print(out.to_string());               // out + err, combined
+    return 0;
+}
+```
+
+## 22. Self-referential struct and compile-time constants
+
+```paper
+<IMPORT>MainLib<IMPORT>
+
+const int64 SENTINEL = -1;
+
+struct Node {
+    int value;
+    Node next;
+}
+
+function<int> total(Node: head) {
+    int sum = 0;
+    Node current = head;
+    while (current.value != SENTINEL) {
+        sum += current.value;
+        current = current.next;
+    }
+    return sum;
+}
+
+function<int> main() {
+    Node a;
+    Node b;
+    a.value = 1;
+    b.value = SENTINEL;
+    a.next = b;
+    print(total(a));   // 1
+    return 0;
+}
+```
+
 ## Error cookbook — exact diagnostics
 
 | Mistake | Diagnostic |
@@ -565,7 +687,14 @@ A null `string*` aborts in `strlen` (exit 1).
 | `print(m)` on a struct | `cannot convert 'mouse' to 'dynamic' in argument 1 of 'print'` |
 | `print(1)` without import | `unknown function 'print' (did you forget <IMPORT>MainLib<IMPORT>?)` |
 | `rnd(...)` without import | `unknown function 'rnd' (did you forget <IMPORT>Rnd_O<IMPORT>?)` |
-| `s[0]` on a string | `indexing requires a Vector value, got 'string'` — only `Vector<T>` indexes |
+| `s[0]` on a string | `indexing requires a Vector value, got 'string'` — only Vector, bytes and map sugar index |
+| `b[0]` on a struct without `at`/`set` | `'Name' cannot be indexed: define function<T> at(string key) and function<void> set(string key, T value)` |
+| `bytes b;` without `MainLib` | `type 'bytes' requires <IMPORT>MainLib<IMPORT>` |
+| `b.length()` without `MainLib` | `bytes methods require <IMPORT>MainLib<IMPORT>` |
+| `sys.run(...)` without `Sys` | `unknown function 'sys.run' (did you forget <IMPORT>Sys<IMPORT>?)` |
+| constant redeclared | `duplicate constant 'X'` |
+| assignment to a constant | `cannot assign to constant 'X'` |
+| non-constant initializer | `constant initializer must be a literal or constant expression` |
 | `d` declared with no value | `dynamic variable 'd' needs an initializer` |
 | `return "x"` from `function<int>` | `cannot convert 'string' to 'int64' in return statement` |
 | `return double: 1.0` from `function<int>` | `return type 'double' does not match function return type 'int64'` |
@@ -575,7 +704,6 @@ A null `string*` aborts in `strlen` (exit 1).
 | duplicate struct | `duplicate struct 'point'` |
 | duplicate field | `duplicate field 'x'` |
 | duplicate method | `duplicate method 'f' in 'point'` |
-| struct contains itself | `struct 'node' contains itself by value` |
 | field with `void` | `field 'x' cannot have type void` |
 | struct named after a builtin type | `'int' is a builtin type name` |
 | private access | `field 'secret' is private to 'box'` / `method 'peek' is private to 'box'` |
@@ -596,6 +724,11 @@ Runtime errors (exit 1, stderr):
 | bad `dynamic` operator combo | `paper runtime error: dynamic '+': expected two numbers or two strings` |
 | `/ 0` or `% 0` | `paper runtime error: division by zero` |
 | vector read past end | `paper runtime error: Vector: index out of range` |
+| bytes read past end | `paper runtime error: bytes: index out of range` |
+| malformed `parse_int` | `paper runtime error: parse_int: invalid digit` |
+| `parse_int` overflow | `paper runtime error: parse_int: integer overflows 64 bits` |
+| malformed `parse_float` | `paper runtime error: parse_float: malformed floating-point number` |
+| bad `read_at` length | `paper runtime error: file.read_at: length must be between 0 and 67108864 bytes` |
 | non-void function falls off | `paper runtime error: function reached the end of its body without returning a value` |
 | unopened `file` handle | `paper runtime error: file: handle is not open` |
 | `rnd` with `min > max` | `paper runtime error: rnd: min must be <= max` |
@@ -611,11 +744,13 @@ Runtime errors (exit 1, stderr):
 * `double` printing uses `%g`: `1.0 / 3.0` prints `0.333333`.
 * Vectors and structs are handles: assigning or passing one shares storage, so
   appends and field writes through a parameter are visible to the caller.
-* A struct field without a default is zeroed; a `dynamic` field starts with no
-  usable value until assigned, and a null `string` field breaks `strlen`.
-* A `Vector<T>` field inside a struct is a zero handle, not an auto-allocated
-  vector — assign a real vector before `append`/indexing. Nested struct fields
-  are allocated recursively.
+* A scalar struct field without a default is zeroed; a `dynamic` field starts with
+  no usable value until assigned, and a null `string` field breaks `strlen`.
+* A `Vector<T>` or `bytes` field inside a struct with no initializer is an
+  allocated empty handle in a locally declared struct; imported declarations
+  start zeroed. Assign before use if the field may be null.
+* Self/cyclic struct fields are handles and default to 0; assign before
+  dereferencing (`a.next = b;`).
 * `argv[0]` is the executable path; `argv.length() == argc`.
 * Semicolons may be dropped at line ends, but always writing them avoids the
   "two statements one line" class of errors.

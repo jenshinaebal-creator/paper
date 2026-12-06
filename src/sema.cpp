@@ -3,17 +3,23 @@
 #include "cffi.h"
 
 #include <algorithm>
+#include <cstring>
 #include <set>
 
 namespace paper {
 
 using namespace types;
 
+namespace {
+bool decodeHexBytes(const std::string &text, std::string &bytes);
+}
+
 Sema::Sema(std::shared_ptr<Program> program, std::string filename,
-           LibraryMap libraries, bool libraryMode, std::string cPrefix)
+           LibraryMap libraries, bool libraryMode, std::string cPrefix,
+           bool runtimeSymbols)
     : program_(std::move(program)), file_(std::move(filename)),
       libraries_(std::move(libraries)), libraryMode_(libraryMode),
-      cPrefix_(std::move(cPrefix)) {}
+      cPrefix_(std::move(cPrefix)), runtimeSymbols_(runtimeSymbols) {}
 
 void Sema::error(int line, int col, const std::string &message) const {
     throw CompileError(line, col, message);
@@ -57,9 +63,13 @@ std::shared_ptr<VarSym> Sema::declareVar(const std::string &name, TypePtr type,
 }
 
 void Sema::installBuiltins() {
+    // Runtime-mode objects define the runtime symbols themselves; installing
+    // the normal builtin table would collide with their own functions.
+    if (runtimeSymbols_) return;
     if (hasMainLib_) installMainLib();
     if (hasStdFile_) installStdFile();
     if (hasRnd_) installRnd();
+    if (hasSys_) installSys();
 }
 
 void Sema::installMainLib() {
@@ -81,6 +91,8 @@ void Sema::installMainLib() {
     // program; the import only makes their names visible.
     add("print", dynamicType(),
         {Param{dynamicType(), "text", nullptr}}, "paper_print");
+    add("eprint", dynamicType(),
+        {Param{dynamicType(), "text", nullptr}}, "paper_eprint");
     add("input", voidType(),
         {Param{pointerTo(stringType()), "buffer", nullptr}}, "paper_input");
     add("getch", voidType(),
@@ -89,6 +101,44 @@ void Sema::installMainLib() {
         {Param{int64Type(), "bytes", nullptr}}, "paper_alloc");
     add("strlen", int64Type(),
         {Param{stringType(), "text", nullptr}}, "paper_strlen");
+    add("parse_int", int64Type(),
+        {Param{stringType(), "text", nullptr}, Param{int64Type(), "base", nullptr}},
+        "paper_parse_int");
+    add("parse_float", float64Type(),
+        {Param{stringType(), "text", nullptr}}, "paper_parse_float");
+
+    // `bytes` is a builtin growable binary buffer. The constructor functions
+    // live in MainLib; the methods are lowered through the same function table
+    // with the receiver prepended, exactly like the file methods.
+    add("bytes_alloc", bytesType(),
+        {Param{int64Type(), "length", nullptr}}, "paper_bytes_alloc");
+    add("bytes_from_string", bytesType(),
+        {Param{stringType(), "text", nullptr}}, "paper_bytes_from_string");
+    add("bytes.length", int64Type(),
+        {Param{bytesType(), "handle", nullptr}}, "paper_bytes_length");
+    add("bytes.append_char", bytesType(),
+        {Param{bytesType(), "handle", nullptr},
+         Param{charType(), "value", nullptr}},
+        "paper_bytes_append_char");
+    add("bytes.append_string", bytesType(),
+        {Param{bytesType(), "handle", nullptr},
+         Param{stringType(), "text", nullptr}},
+        "paper_bytes_append_string");
+    add("bytes.append_bytes", bytesType(),
+        {Param{bytesType(), "handle", nullptr},
+         Param{bytesType(), "other", nullptr}},
+        "paper_bytes_append_bytes");
+    add("bytes.append_int", bytesType(),
+        {Param{bytesType(), "handle", nullptr},
+         Param{int64Type(), "value", nullptr},
+         Param{int64Type(), "base", nullptr}},
+        "paper_bytes_append_int");
+    add("bytes.to_string", stringType(),
+        {Param{bytesType(), "handle", nullptr}}, "paper_bytes_to_string");
+    add("bytes.equals", boolType(),
+        {Param{bytesType(), "handle", nullptr},
+         Param{stringType(), "text", nullptr}},
+        "paper_bytes_equals");
 }
 
 void Sema::installStdFile() {
@@ -123,6 +173,46 @@ void Sema::installStdFile() {
         {Param{fileType(), "handle", nullptr},
          Param{pointerTo(dynamicType()), "buffer", nullptr}},
         "paper_file_read");
+    add("file.size", int64Type(),
+        {Param{fileType(), "handle", nullptr}}, "paper_file_size");
+    add("file.read_at", bytesType(),
+        {Param{fileType(), "handle", nullptr},
+         Param{int64Type(), "offset", nullptr},
+         Param{int64Type(), "length", nullptr}},
+        "paper_file_read_at");
+    add("file.write_bytes", fileType(),
+        {Param{fileType(), "handle", nullptr},
+         Param{bytesType(), "data", nullptr}},
+        "paper_file_write_bytes");
+    add("file.append_bytes", fileType(),
+        {Param{fileType(), "handle", nullptr},
+         Param{bytesType(), "data", nullptr}},
+        "paper_file_append_bytes");
+}
+
+void Sema::installSys() {
+    auto add = [&](const std::string &name, TypePtr ret,
+                   std::vector<Param> params, const std::string &asmName) {
+        auto fn = std::make_shared<FunctionInfo>();
+        fn->name = name;
+        fn->ret = std::move(ret);
+        fn->params = std::move(params);
+        fn->asmName = asmName;
+        fn->isBuiltin = true;
+        fn->line = 1;
+        fn->col = 1;
+        functions_[name] = fn.get();
+        program_->functions.push_back(fn);
+    };
+
+    add("sys.run", int64Type(),
+        {Param{stringType(), "command", nullptr}}, "paper_sys_run");
+    add("sys.run_capture", int64Type(),
+        {Param{stringType(), "command", nullptr},
+         Param{bytesType(), "output", nullptr}},
+        "paper_sys_run_capture");
+    add("sys.env", stringType(),
+        {Param{stringType(), "name", nullptr}}, "paper_sys_env");
 }
 
 void Sema::installRnd() {
@@ -248,6 +338,462 @@ void Sema::installLibrary(const LibraryInfo &library, int line, int col) {
         owner->methods.push_back(fn.get());
         program_->functions.push_back(fn);
     }
+
+    // Compile-time constants are inlined into the consumer, so they need no
+    // symbol in the object: the metadata carries the canonical value text.
+    for (const LibraryConstant &imported : library.constants) {
+        if (constants_.count(imported.name) || functions_.count(imported.name))
+            error(line, col,
+                  "constant '" + imported.name + "' from library '" +
+                      library.name + "' conflicts with an existing name");
+        TypePtr type = types::parseTypeName(imported.typeName);
+        TypeKind kind = type ? type->kind : TypeKind::Void;
+        bool allowed = kind == TypeKind::Bool || kind == TypeKind::Char ||
+                       kind == TypeKind::Int8 || kind == TypeKind::Int16 ||
+                       kind == TypeKind::Int32 || kind == TypeKind::Int64 ||
+                       kind == TypeKind::Float64 || kind == TypeKind::String;
+        if (!type || !allowed)
+            error(line, col,
+                  "constant '" + imported.name + "' from library '" +
+                      library.name + "' has unsupported type '" +
+                      imported.typeName + "'");
+        ConstValue raw;
+        if (kind == TypeKind::String) {
+            raw.kind = ConstValue::Kind::String;
+            if (!decodeHexBytes(imported.valueText, raw.s))
+                error(line, col,
+                      "constant '" + imported.name + "' from library '" +
+                          library.name + "' has a malformed string value");
+        } else if (kind == TypeKind::Float64) {
+            std::string text = imported.valueText;
+            if (text.empty() || text.compare(0, 2, "0x") != 0)
+                error(line, col,
+                      "constant '" + imported.name + "' from library '" +
+                          library.name + "' has a malformed double value");
+            unsigned long long bits = 0;
+            try {
+                bits = std::stoull(text, nullptr, 16);
+            } catch (...) {
+                error(line, col,
+                      "constant '" + imported.name + "' from library '" +
+                          library.name + "' has a malformed double value");
+            }
+            raw.kind = ConstValue::Kind::Double;
+            std::memcpy(&raw.d, &bits, sizeof(bits));
+        } else {
+            raw.kind = kind == TypeKind::Bool ? ConstValue::Kind::Bool
+                                              : ConstValue::Kind::Int;
+            try {
+                raw.i = std::stoll(imported.valueText, nullptr, 10);
+            } catch (...) {
+                error(line, col,
+                      "constant '" + imported.name + "' from library '" +
+                          library.name + "' has a malformed numeric value");
+            }
+        }
+        ConstValue converted =
+            convertConst(raw, type, line, col, imported.name);
+        constants_[imported.name] = ConstInfo{type, converted};
+    }
+}
+
+namespace {
+
+long long wrapInt(long long value, int bits) {
+    if (bits >= 64) return value;
+    unsigned long long mask = (1ULL << bits) - 1;
+    unsigned long long raw = static_cast<unsigned long long>(value) & mask;
+    unsigned long long sign = 1ULL << (bits - 1);
+    if (raw & sign) raw |= ~mask;
+    return static_cast<long long>(raw);
+}
+
+std::string hexBytes(const std::string &bytes) {
+    if (bytes.empty()) return "-";
+    static const char digits[] = "0123456789abcdef";
+    std::string text;
+    text.reserve(bytes.size() * 2);
+    for (unsigned char byte : bytes) {
+        text.push_back(digits[byte >> 4]);
+        text.push_back(digits[byte & 0xF]);
+    }
+    return text;
+}
+
+bool decodeHexBytes(const std::string &text, std::string &bytes) {
+    bytes.clear();
+    if (text.empty() || text == "-") return true;
+    if (text.size() % 2 != 0) return false;
+    auto value = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    for (std::size_t i = 0; i < text.size(); i += 2) {
+        int high = value(text[i]);
+        int low = value(text[i + 1]);
+        if (high < 0 || low < 0) return false;
+        bytes.push_back(static_cast<char>((high << 4) | low));
+    }
+    return true;
+}
+
+std::string hexU64(unsigned long long value) {
+    static const char digits[] = "0123456789abcdef";
+    std::string text = "0x";
+    for (int i = 60; i >= 0; i -= 4) text.push_back(digits[(value >> i) & 0xF]);
+    return text;
+}
+
+} // namespace
+
+void Sema::resolveConstants() {
+    if (program_->consts.empty()) return;
+    std::set<std::string> seen;
+    for (auto &decl : program_->consts) {
+        if (!decl->type)
+            error(decl->line, decl->col, "constant has no type");
+        TypeKind kind = decl->type->kind;
+        bool allowed = kind == TypeKind::Bool || kind == TypeKind::Char ||
+                       kind == TypeKind::Int8 || kind == TypeKind::Int16 ||
+                       kind == TypeKind::Int32 || kind == TypeKind::Int64 ||
+                       kind == TypeKind::Float64 ||
+                       kind == TypeKind::String;
+        if (!allowed)
+            error(decl->line, decl->col,
+                  "constant '" + decl->name + "' cannot have type '" +
+                      nameOf(decl->type) + "'");
+        if (!seen.insert(decl->name).second)
+            error(decl->line, decl->col,
+                  "duplicate constant '" + decl->name + "'");
+        if (constants_.count(decl->name))
+            error(decl->line, decl->col,
+                  "constant '" + decl->name +
+                      "' conflicts with an existing constant");
+        if (functions_.count(decl->name))
+            error(decl->line, decl->col,
+                  "constant '" + decl->name +
+                      "' conflicts with a function");
+        for (const auto &fn : program_->functions) {
+            if (!fn->isMethod && fn->name == decl->name)
+                error(decl->line, decl->col,
+                      "constant '" + decl->name +
+                          "' conflicts with a function");
+        }
+
+        ConstValue value = evaluateConst(decl->init);
+        ConstValue converted =
+            convertConst(value, decl->type, decl->line, decl->col, decl->name);
+        if (decl->type->kind == TypeKind::String) {
+            decl->valueText = hexBytes(converted.s);
+        } else if (decl->type->kind == TypeKind::Float64) {
+            unsigned long long bits = 0;
+            std::memcpy(&bits, &converted.d, sizeof(bits));
+            decl->valueText = hexU64(bits);
+        } else {
+            decl->valueText = std::to_string(converted.i);
+        }
+        constants_[decl->name] = ConstInfo{decl->type, converted};
+    }
+}
+
+Sema::ConstValue Sema::evaluateConst(const ExprPtr &expr) {
+    auto fail = [&](const std::string &message) -> ConstValue {
+        error(expr->line, expr->col, message);
+    };
+    switch (expr->kind) {
+        case Expr::Kind::IntLit: {
+            ConstValue value;
+            value.kind = ConstValue::Kind::Int;
+            value.i = expr->ival;
+            return value;
+        }
+        case Expr::Kind::FloatLit: {
+            ConstValue value;
+            value.kind = ConstValue::Kind::Double;
+            value.d = expr->fval;
+            return value;
+        }
+        case Expr::Kind::BoolLit: {
+            ConstValue value;
+            value.kind = ConstValue::Kind::Bool;
+            value.i = expr->bval ? 1 : 0;
+            return value;
+        }
+        case Expr::Kind::CharLit: {
+            ConstValue value;
+            value.kind = ConstValue::Kind::Int;
+            value.i = expr->ival;
+            return value;
+        }
+        case Expr::Kind::StringLit: {
+            ConstValue value;
+            value.kind = ConstValue::Kind::String;
+            value.s = expr->sval;
+            return value;
+        }
+        case Expr::Kind::Var: {
+            auto found = constants_.find(expr->name);
+            if (found == constants_.end())
+                return fail("unknown constant '" + expr->name +
+                            "' (constants are evaluated in declaration order)");
+            return found->second.value;
+        }
+        case Expr::Kind::Unary: {
+            ConstValue operand = evaluateConst(expr->a);
+            if (expr->op == "+") return operand;
+            if (expr->op == "-") {
+                if (operand.kind == ConstValue::Kind::Double) {
+                    operand.d = -operand.d;
+                    return operand;
+                }
+                if (operand.kind == ConstValue::Kind::Int ||
+                    operand.kind == ConstValue::Kind::Bool) {
+                    operand.kind = ConstValue::Kind::Int;
+                    operand.i = -operand.i;
+                    return operand;
+                }
+                return fail("operator '-' requires a numeric constant");
+            }
+            if (expr->op == "~") {
+                if (operand.kind != ConstValue::Kind::Int)
+                    return fail("operator '~' requires an integer constant");
+                operand.i = ~operand.i;
+                return operand;
+            }
+            if (expr->op == "!") {
+                if (operand.kind != ConstValue::Kind::Bool)
+                    return fail("operator '!' requires a bool constant");
+                operand.i = operand.i ? 0 : 1;
+                return operand;
+            }
+            return fail("unknown unary operator in constant expression");
+        }
+        case Expr::Kind::Binary: {
+            ConstValue a = evaluateConst(expr->a);
+            ConstValue b = evaluateConst(expr->b);
+            const std::string &op = expr->op;
+            auto boolResult = [&](bool result) {
+                ConstValue value;
+                value.kind = ConstValue::Kind::Bool;
+                value.i = result ? 1 : 0;
+                return value;
+            };
+            if (op == "&&" || op == "||") {
+                if (a.kind != ConstValue::Kind::Bool ||
+                    b.kind != ConstValue::Kind::Bool)
+                    return fail("operator '" + op + "' requires bool constants");
+                return boolResult(op == "&&" ? (a.i && b.i) : (a.i || b.i));
+            }
+            bool numericA = a.kind == ConstValue::Kind::Int ||
+                            a.kind == ConstValue::Kind::Double ||
+                            a.kind == ConstValue::Kind::Bool;
+            bool numericB = b.kind == ConstValue::Kind::Int ||
+                            b.kind == ConstValue::Kind::Double ||
+                            b.kind == ConstValue::Kind::Bool;
+            bool bothDouble = a.kind == ConstValue::Kind::Double ||
+                              b.kind == ConstValue::Kind::Double;
+            if (op == "==" || op == "!=" || op == "<" || op == ">" ||
+                op == "<=" || op == ">=") {
+                int comparison = 0;
+                if (numericA && numericB) {
+                    double left = a.kind == ConstValue::Kind::Double
+                                      ? a.d
+                                      : static_cast<double>(a.i);
+                    double right = b.kind == ConstValue::Kind::Double
+                                       ? b.d
+                                       : static_cast<double>(b.i);
+                    comparison = left < right ? -1 : (left > right ? 1 : 0);
+                } else if (a.kind == ConstValue::Kind::String &&
+                           b.kind == ConstValue::Kind::String) {
+                    comparison = a.s.compare(b.s);
+                    comparison = comparison < 0 ? -1 : (comparison > 0 ? 1 : 0);
+                } else {
+                    return fail("comparison needs matching constant types");
+                }
+                if (op == "==") return boolResult(comparison == 0);
+                if (op == "!=") return boolResult(comparison != 0);
+                if (op == "<") return boolResult(comparison < 0);
+                if (op == ">") return boolResult(comparison > 0);
+                if (op == "<=") return boolResult(comparison <= 0);
+                return boolResult(comparison >= 0);
+            }
+            if (op == "+" && a.kind == ConstValue::Kind::String &&
+                b.kind == ConstValue::Kind::String) {
+                ConstValue value;
+                value.kind = ConstValue::Kind::String;
+                value.s = a.s + b.s;
+                return value;
+            }
+            if (!numericA || !numericB)
+                return fail("operator '" + op +
+                            "' requires numeric constants");
+            if (bothDouble) {
+                double left = a.kind == ConstValue::Kind::Double
+                                  ? a.d
+                                  : static_cast<double>(a.i);
+                double right = b.kind == ConstValue::Kind::Double
+                                   ? b.d
+                                   : static_cast<double>(b.i);
+                ConstValue value;
+                value.kind = ConstValue::Kind::Double;
+                if (op == "+") value.d = left + right;
+                else if (op == "-") value.d = left - right;
+                else if (op == "*") value.d = left * right;
+                else if (op == "/") {
+                    if (right == 0.0) return fail("division by zero");
+                    value.d = left / right;
+                } else {
+                    return fail("operator '" + op +
+                                "' is not defined for double constants");
+                }
+                return value;
+            }
+            ConstValue value;
+            value.kind = ConstValue::Kind::Int;
+            if (op == "+") value.i = a.i + b.i;
+            else if (op == "-") value.i = a.i - b.i;
+            else if (op == "*") value.i = a.i * b.i;
+            else if (op == "/") {
+                if (b.i == 0) return fail("division by zero");
+                value.i = a.i / b.i;
+            } else if (op == "%") {
+                if (b.i == 0) return fail("division by zero");
+                value.i = a.i % b.i;
+            } else {
+                return fail("operator '" + op +
+                            "' is not defined for integer constants");
+            }
+            return value;
+        }
+        case Expr::Kind::Cast: {
+            ConstValue operand = evaluateConst(expr->a);
+            TypePtr target = expr->castType;
+            if (target->kind == TypeKind::Bool) {
+                if (operand.kind == ConstValue::Kind::Double) {
+                    ConstValue value;
+                    value.kind = ConstValue::Kind::Bool;
+                    value.i = operand.d != 0.0 ? 1 : 0;
+                    return value;
+                }
+                ConstValue value;
+                value.kind = ConstValue::Kind::Bool;
+                value.i = operand.i != 0 ? 1 : 0;
+                return value;
+            }
+            if (target->isInteger()) {
+                long long number = operand.kind == ConstValue::Kind::Double
+                                       ? static_cast<long long>(operand.d)
+                                       : operand.i;
+                ConstValue value;
+                value.kind = ConstValue::Kind::Int;
+                if (target->kind == TypeKind::Char)
+                    value.i = static_cast<signed char>(number & 0xFF);
+                else
+                    value.i = wrapInt(number, target->byteSize() * 8);
+                return value;
+            }
+            if (target->kind == TypeKind::Float32 ||
+                target->kind == TypeKind::Float64) {
+                ConstValue value;
+                value.kind = ConstValue::Kind::Double;
+                value.d = operand.kind == ConstValue::Kind::Double
+                              ? operand.d
+                              : static_cast<double>(operand.i);
+                return value;
+            }
+            return fail("cannot cast a constant expression to '" +
+                        nameOf(target) + "'");
+        }
+        default:
+            return fail(
+                "constant initializer must be a literal or constant expression");
+    }
+}
+
+Sema::ConstValue Sema::convertConst(const ConstValue &value, const TypePtr &target,
+                                    int line, int col, const std::string &name) {
+    auto fail = [&](const std::string &message) -> ConstValue {
+        error(line, col, "constant '" + name + "': " + message);
+    };
+    switch (target->kind) {
+        case TypeKind::Bool:
+            if (value.kind != ConstValue::Kind::Bool)
+                return fail("initializer must be a bool constant");
+            return value;
+        case TypeKind::Char: {
+            if (value.kind != ConstValue::Kind::Int)
+                return fail("initializer must be an integer constant");
+            if (value.i < -128 || value.i > 255)
+                return fail("value does not fit in char");
+            ConstValue result;
+            result.kind = ConstValue::Kind::Int;
+            result.i = value.i;
+            return result;
+        }
+        case TypeKind::Int8:
+        case TypeKind::Int16:
+        case TypeKind::Int32:
+        case TypeKind::Int64: {
+            if (value.kind != ConstValue::Kind::Int)
+                return fail("initializer must be an integer constant");
+            int bits = target->byteSize() * 8;
+            if (bits < 64) {
+                long long minimum = -(1LL << (bits - 1));
+                long long maximum = (1LL << (bits - 1)) - 1;
+                if (value.i < minimum || value.i > maximum)
+                    return fail("value does not fit in " + nameOf(target));
+            }
+            return value;
+        }
+        case TypeKind::Float64:
+            if (value.kind == ConstValue::Kind::Int) {
+                ConstValue result;
+                result.kind = ConstValue::Kind::Double;
+                result.d = static_cast<double>(value.i);
+                return result;
+            }
+            if (value.kind != ConstValue::Kind::Double)
+                return fail("initializer must be numeric");
+            return value;
+        case TypeKind::String:
+            if (value.kind != ConstValue::Kind::String)
+                return fail("initializer must be a string literal");
+            return value;
+        default:
+            return fail("unsupported constant type '" + nameOf(target) + "'");
+    }
+}
+
+ExprPtr Sema::constantExpr(const ConstInfo &constant, int line, int col) {
+    const ConstValue &value = constant.value;
+    ExprPtr expr;
+    if (constant.type->kind == TypeKind::Bool) {
+        auto literal = std::make_shared<Expr>(Expr::Kind::BoolLit);
+        literal->bval = value.i != 0;
+        expr = literal;
+    } else if (constant.type->kind == TypeKind::String) {
+        auto literal = std::make_shared<Expr>(Expr::Kind::StringLit);
+        literal->sval = value.s;
+        expr = literal;
+    } else if (constant.type->kind == TypeKind::Float64) {
+        auto literal = std::make_shared<Expr>(Expr::Kind::FloatLit);
+        literal->fval = value.d;
+        expr = literal;
+    } else if (constant.type->kind == TypeKind::Char) {
+        auto literal = std::make_shared<Expr>(Expr::Kind::CharLit);
+        literal->ival = value.i;
+        expr = literal;
+    } else {
+        auto literal = std::make_shared<Expr>(Expr::Kind::IntLit);
+        literal->ival = value.i;
+        expr = literal;
+    }
+    expr->line = line;
+    expr->col = col;
+    expr->type = constant.type;
+    return expr;
 }
 
 void Sema::validateTypeUse(const TypePtr &type, int line, int col) {
@@ -255,10 +801,20 @@ void Sema::validateTypeUse(const TypePtr &type, int line, int col) {
     if (type->kind == TypeKind::File && !hasStdFile_)
         error(line, col,
               "type 'file' requires <IMPORT>StdFileIO<IMPORT>");
+    if (type->kind == TypeKind::Bytes && !hasMainLib_)
+        error(line, col,
+              "type 'bytes' requires <IMPORT>MainLib<IMPORT>");
     if (type->kind == TypeKind::Vector) {
         if (!hasVector_)
             error(line, col,
                   "type 'Vector' requires <IMPORT>Vector<IMPORT>");
+        if (!type->element || type->element->kind == TypeKind::Void)
+            error(line, col, "Vector element type cannot be void");
+        int elementSize = type->element->byteSize();
+        if (elementSize < 1 || elementSize > 16)
+            error(line, col,
+                  "Vector element type '" + nameOf(type->element) +
+                      "' must occupy 1 to 16 bytes");
         validateTypeUse(type->element, line, col);
     }
     if (type->kind == TypeKind::Pointer) validateTypeUse(type->pointee, line, col);
@@ -347,11 +903,14 @@ void Sema::resolveFieldDefaults() {
 
 void Sema::layoutStruct(const std::shared_ptr<StructInfo> &info, int line,
                         int col) {
+    (void)line;
+    (void)col;
     auto state = layoutState_.find(info->name);
     if (state != layoutState_.end()) {
-        if (state->second == 2) return;
-        error(line, col,
-              "struct '" + info->name + "' contains itself by value");
+        // Already laid out, or currently being laid out as part of a cycle.
+        // A struct-typed field is only an 8-byte handle, so a cycle never
+        // needs the pointee's size to finish this layout.
+        return;
     }
     layoutState_[info->name] = 1;
 
@@ -402,6 +961,9 @@ void Sema::registerFunctions() {
                 msg += " (conflicts with an imported or runtime library function)";
             error(fn->line, fn->col, msg);
         }
+        if (constants_.count(fn->name))
+            error(fn->line, fn->col,
+                  "function '" + fn->name + "' conflicts with a constant");
         if (fn->isC) {
             if (fn->name == "main")
                 error(fn->line, fn->col,
@@ -431,7 +993,10 @@ void Sema::registerFunctions() {
             functions_[fn->name] = fn.get();
             continue;
         }
-        fn->asmName = fn->name == "main" ? "paper_main" : "paper_fn_" + fn->name;
+        fn->asmName = fn->name == "main"
+                          ? "paper_main"
+                          : (runtimeSymbols_ ? "paper_" + fn->name
+                                             : "paper_fn_" + fn->name);
         functions_[fn->name] = fn.get();
     }
 }
@@ -632,6 +1197,7 @@ void Sema::resolveExpr(ExprPtr &expr) {
             expr->type = utf16Type();
             break;
         case Expr::Kind::Var: {
+            if (expr->preResolved) break;
             if (!hasVar(expr->name) && current_ && current_->isMethod) {
                 StructInfo *owner = findStruct(current_->owner);
                 if (owner) {
@@ -655,6 +1221,13 @@ void Sema::resolveExpr(ExprPtr &expr) {
                     }
                 }
                 if (expr->kind == Expr::Kind::Member) break;
+            }
+            if (!hasVar(expr->name)) {
+                auto constant = constants_.find(expr->name);
+                if (constant != constants_.end()) {
+                    expr = constantExpr(constant->second, expr->line, expr->col);
+                    break;
+                }
             }
             expr->var = lookupVar(expr->name, expr->line, expr->col);
             expr->type = expr->var->type;
@@ -708,11 +1281,49 @@ void Sema::resolveExpr(ExprPtr &expr) {
             resolveBinary(expr);
             break;
         case Expr::Kind::Assign: {
+            if (expr->a->kind == Expr::Kind::Var && !hasVar(expr->a->name) &&
+                constants_.count(expr->a->name))
+                error(expr->line, expr->col,
+                      "cannot assign to constant '" + expr->a->name + "'");
             if (expr->a->kind == Expr::Kind::Index) {
+                // Resolve receiver and key once up front. A Struct receiver
+                // turns `m[k] = v` into `m.set(k, v)` and `m[k] += x` into a
+                // staged read/modify/write so the key is evaluated once.
+                resolveExpr(expr->a->a);
+                resolveExpr(expr->a->b);
+                TypePtr base = expr->a->a->type;
+                if (base->kind == TypeKind::Pointer) base = base->pointee;
+                if (base && base->kind == TypeKind::Struct) {
+                    resolveStructIndexAssign(expr);
+                    break;
+                }
                 if (!expr->op.empty() && expr->op != "=")
                     error(expr->line, expr->col,
-                          "compound assignment to a Vector element is not supported");
-                resolveExpr(expr->a);
+                          "compound assignment to a Vector or bytes element is "
+                          "not supported");
+                if (expr->a->a->type->kind == TypeKind::Bytes) {
+                    if (!expr->a->b->type->isInteger() ||
+                        expr->a->b->type->kind == TypeKind::Bool)
+                        error(expr->a->b->line, expr->a->b->col,
+                              "bytes index must be an integer, got '" +
+                                  nameOf(expr->a->b->type) + "'");
+                    expr->a->b = coerce(expr->a->b, int64Type(), false,
+                                        "bytes index");
+                    expr->a->type = charType();
+                } else if (expr->a->a->type->kind == TypeKind::Vector) {
+                    if (!expr->a->b->type->isInteger() ||
+                        expr->a->b->type->kind == TypeKind::Bool)
+                        error(expr->a->b->line, expr->a->b->col,
+                              "Vector index must be an integer, got '" +
+                                  nameOf(expr->a->b->type) + "'");
+                    expr->a->b = coerce(expr->a->b, int64Type(), false,
+                                        "Vector index");
+                    expr->a->type = expr->a->a->type->element;
+                } else {
+                    error(expr->a->line, expr->a->col,
+                          "indexing requires a Vector value, got '" +
+                              nameOf(expr->a->a->type) + "'");
+                }
                 resolveExpr(expr->b);
                 expr->b =
                     coerce(expr->b, expr->a->type, false, "Vector element assignment");
@@ -770,6 +1381,22 @@ void Sema::resolveExpr(ExprPtr &expr) {
         case Expr::Kind::Index: {
             resolveExpr(expr->a);
             resolveExpr(expr->b);
+            TypePtr base = expr->a->type;
+            if (base->kind == TypeKind::Pointer) base = base->pointee;
+            if (base && base->kind == TypeKind::Struct) {
+                resolveStructIndex(expr);
+                break;
+            }
+            if (expr->a->type->kind == TypeKind::Bytes) {
+                if (!expr->b->type->isInteger() ||
+                    expr->b->type->kind == TypeKind::Bool)
+                    error(expr->line, expr->col,
+                          "bytes index must be an integer, got '" +
+                              nameOf(expr->b->type) + "'");
+                expr->b = coerce(expr->b, int64Type(), false, "bytes index");
+                expr->type = charType();
+                break;
+            }
             if (expr->a->type->kind != TypeKind::Vector)
                 error(expr->line, expr->col,
                       "indexing requires a Vector value, got '" +
@@ -816,6 +1443,9 @@ void Sema::resolveExpr(ExprPtr &expr) {
             expr->type = expr->castType;
             break;
         }
+        case Expr::Kind::StructIndexUpdate:
+            // Built fully resolved by the assignment path; nothing to do.
+            break;
     }
 }
 
@@ -1001,10 +1631,14 @@ void Sema::resolveCall(ExprPtr &expr) {
         std::string message = "unknown function '" + expr->name + "'";
         if (expr->name == "print" || expr->name == "input" ||
             expr->name == "getch" || expr->name == "alloc" ||
-            expr->name == "strlen")
+            expr->name == "strlen" || expr->name == "eprint" ||
+            expr->name == "bytes_alloc" || expr->name == "bytes_from_string" ||
+            expr->name == "parse_int" || expr->name == "parse_float")
             message += " (did you forget <IMPORT>MainLib<IMPORT>?)";
         else if (expr->name.compare(0, 5, "file.") == 0)
             message += " (did you forget <IMPORT>StdFileIO<IMPORT>?)";
+        else if (expr->name.compare(0, 4, "sys.") == 0)
+            message += " (did you forget <IMPORT>Sys<IMPORT>?)";
         else if (expr->name == "rnd")
             message += " (did you forget <IMPORT>Rnd_O<IMPORT>?)";
         else if (expr->name == "append" || expr->name == "length")
@@ -1045,12 +1679,31 @@ void Sema::resolveMethodCall(ExprPtr &expr) {
     ExprPtr receiver = expr->receiver;
     const std::string &method = expr->name;
 
+    // `sys.run(...)`, `sys.run_capture(...)`, `sys.env(...)`: static functions
+    // on the Sys module, not methods on a value.
+    if (receiver->kind == Expr::Kind::Var && receiver->name == "sys" &&
+        !hasVar("sys")) {
+        std::string key = "sys." + method;
+        if (functions_.count(key)) {
+            expr->name = key;
+            expr->receiver = nullptr;
+            resolveCall(expr);
+            return;
+        }
+        error(expr->line, expr->col,
+              "sys has no function '" + method +
+                  "' (available: run, run_capture, env)");
+    }
+
     // `file.open("name")`: static constructor on the file type, not a method
-    // on a handle (there is no `file` variable in that position).
+    // on a handle (there is no `file` variable in that position). The other
+    // `file.*` entries can be called either statically with an explicit handle
+    // (`file.size(h)`) or as a method (`h.size()`).
     if (receiver->kind == Expr::Kind::Var && receiver->name == "file" &&
         !hasVar("file")) {
-        if (method == "open") {
-            expr->name = "file.open";
+        std::string key = "file." + method;
+        if (method == "open" || method == "size") {
+            expr->name = key;
             expr->receiver = nullptr;
             resolveCall(expr);
             return;
@@ -1068,6 +1721,37 @@ void Sema::resolveMethodCall(ExprPtr &expr) {
         (receiverType->kind == TypeKind::Pointer && receiverType->pointee &&
          receiverType->pointee->kind == TypeKind::Struct)) {
         resolveObjectMethod(expr);
+        return;
+    }
+
+    if (receiverType->kind == TypeKind::Bytes) {
+        if (!hasMainLib_)
+            error(expr->line, expr->col,
+                  "bytes methods require <IMPORT>MainLib<IMPORT>");
+        std::string key = "bytes." + method;
+        auto found = functions_.find(key);
+        if (found == functions_.end())
+            error(expr->line, expr->col,
+                  "bytes has no method '" + method +
+                      "' (available: length, append_char, append_string, "
+                      "append_bytes, append_int, to_string, equals)");
+        FunctionInfo *fn = found->second;
+        size_t expected = fn->params.size() - 1; // receiver is prepended
+        if (expr->args.size() != expected)
+            error(expr->line, expr->col,
+                  "bytes." + method + " expects " + std::to_string(expected) +
+                      " argument(s), got " + std::to_string(expr->args.size()));
+        for (size_t i = 0; i < expr->args.size(); ++i) {
+            resolveExpr(expr->args[i]);
+            expr->args[i] = coerce(expr->args[i], fn->params[i + 1].type, false,
+                                   "argument " + std::to_string(i + 1) +
+                                       " of 'bytes." + method + "'");
+        }
+        expr->args.insert(expr->args.begin(), receiver);
+        expr->receiver = nullptr;
+        expr->name = key;
+        expr->fn = fn;
+        expr->type = fn->ret;
         return;
     }
 
@@ -1143,10 +1827,13 @@ void Sema::resolveMethodCall(ExprPtr &expr) {
         return;
     }
 
-    if (method != "append" && method != "write" && method != "read")
+    if (method != "append" && method != "write" && method != "read" &&
+        method != "size" && method != "read_at" && method != "write_bytes" &&
+        method != "append_bytes")
         error(expr->line, expr->col,
               "file has no method '" + method +
-                  "' (available: append, write, read)");
+                  "' (available: append, write, read, size, read_at, "
+                  "write_bytes, append_bytes)");
 
     std::string key = "file." + method;
     auto found = functions_.find(key);
@@ -1207,7 +1894,10 @@ void Sema::resolveMember(ExprPtr &expr) {
 
 void Sema::resolveObjectMethod(ExprPtr &expr) {
     ExprPtr receiver = expr->receiver;
-    resolveExpr(receiver);
+    // Every caller resolves the receiver before building the call (the bare
+    // sibling-method path builds an already-resolved `this`), so resolving it
+    // again would lower a method-call receiver twice. Map indexing relies on
+    // this for chains such as `outer["a"]["b"]`.
     TypePtr base = receiver->type;
     if (base->kind == TypeKind::Pointer) base = base->pointee;
     StructInfo *info = findStruct(base->structName);
@@ -1252,6 +1942,142 @@ void Sema::resolveObjectMethod(ExprPtr &expr) {
     expr->receiver = nullptr;
     expr->fn = method;
     expr->type = method->ret;
+}
+
+// `m["k"]` where `m` is a struct/class: lower to `m.at("k")`. The element type
+// comes from `at`'s return type; the key is coerced to its string parameter.
+void Sema::resolveStructIndex(ExprPtr &expr) {
+    TypePtr base = expr->a->type;
+    if (base->kind == TypeKind::Pointer) base = base->pointee;
+    StructInfo *info = findStruct(base->structName);
+    if (!info)
+        error(expr->line, expr->col, "unknown type '" + base->structName + "'");
+
+    FunctionInfo *reader = nullptr;
+    for (FunctionInfo *method : info->methods) {
+        if (method->name == "at") {
+            reader = method;
+            break;
+        }
+    }
+    if (!reader)
+        error(expr->line, expr->col,
+              "'" + info->name +
+                  "' cannot be indexed: define function<T> at(string key) and "
+                  "function<void> set(string key, T value)");
+    if (reader->params.size() != 2 || reader->params[1].type->kind != TypeKind::String)
+        error(expr->line, expr->col,
+              "'" + info->name +
+                  ".at' must take exactly one string key parameter");
+    if (reader->ret->kind == TypeKind::Void)
+        error(expr->line, expr->col,
+              "'" + info->name + ".at' must return a value");
+
+    expr->b = coerce(expr->b, reader->params[1].type, false, "map key");
+    auto call = std::make_shared<Expr>(Expr::Kind::Call);
+    call->line = expr->line;
+    call->col = expr->col;
+    call->name = "at";
+    call->receiver = expr->a;
+    call->args.push_back(expr->b);
+    resolveObjectMethod(call);
+    expr = call;
+}
+
+// `m["k"] = v` lowers to `m.set("k", v)`. Compound assignment (`+=`, ...) is a
+// read/modify/write: the `at` result is staged in a hidden temp and the key is
+// evaluated exactly once, then `set` receives the computed value.
+void Sema::resolveStructIndexAssign(ExprPtr &assign) {
+    ExprPtr index = assign->a;
+    ExprPtr receiver = index->a;
+    ExprPtr key = index->b;
+    TypePtr base = receiver->type;
+    if (base->kind == TypeKind::Pointer) base = base->pointee;
+    StructInfo *info = findStruct(base->structName);
+    if (!info)
+        error(assign->line, assign->col,
+              "unknown type '" + base->structName + "'");
+
+    FunctionInfo *reader = nullptr;
+    FunctionInfo *writer = nullptr;
+    for (FunctionInfo *method : info->methods) {
+        if (method->name == "at") reader = method;
+        if (method->name == "set") writer = method;
+    }
+    if (!reader || !writer)
+        error(assign->line, assign->col,
+              "'" + info->name +
+                  "' cannot be indexed: define function<T> at(string key) and "
+                  "function<void> set(string key, T value)");
+    if (reader->params.size() != 2 ||
+        reader->params[1].type->kind != TypeKind::String)
+        error(assign->line, assign->col,
+              "'" + info->name +
+                  ".at' must take exactly one string key parameter");
+    if (writer->params.size() != 3 ||
+        writer->params[1].type->kind != TypeKind::String)
+        error(assign->line, assign->col,
+              "'" + info->name +
+                  ".set' must take a string key and one value parameter");
+    if (!sameType(reader->params[1].type, writer->params[1].type))
+        error(assign->line, assign->col,
+              "'" + info->name +
+                  ".at' and '.set' must use the same key type");
+    key = coerce(key, reader->params[1].type, false, "map key");
+
+    if (assign->op.empty() || assign->op == "=") {
+        resolveExpr(assign->b);
+        assign->b =
+            coerce(assign->b, writer->params[2].type, false, "map value");
+        auto call = std::make_shared<Expr>(Expr::Kind::Call);
+        call->line = assign->line;
+        call->col = assign->col;
+        call->name = "set";
+        call->receiver = receiver;
+        call->args.push_back(key);
+        call->args.push_back(assign->b);
+        resolveObjectMethod(call);
+        assign = call;
+        return;
+    }
+
+    if (reader->ret->kind == TypeKind::Void)
+        error(assign->line, assign->col,
+              "'" + info->name + ".at' must return a value");
+
+    resolveExpr(assign->b);
+    auto temp = std::make_shared<VarSym>();
+    temp->name = "__map_value";
+    temp->type = reader->ret;
+    auto staged = std::make_shared<Expr>(Expr::Kind::Var);
+    staged->line = assign->line;
+    staged->col = assign->col;
+    staged->name = temp->name;
+    staged->var = temp;
+    staged->type = reader->ret;
+    staged->preResolved = true;
+    auto binary = std::make_shared<Expr>(Expr::Kind::Binary);
+    binary->line = assign->line;
+    binary->col = assign->col;
+    binary->op = assign->op.substr(0, 1);
+    binary->a = staged;
+    binary->b = assign->b;
+    ExprPtr combined = binary;
+    resolveBinary(combined);
+    combined = coerce(combined, writer->params[2].type, false, "map value");
+
+    auto update = std::make_shared<Expr>(Expr::Kind::StructIndexUpdate);
+    update->line = assign->line;
+    update->col = assign->col;
+    update->a = receiver;
+    update->b = key;
+    update->args.push_back(combined);
+    update->fn = writer;
+    update->auxFn = reader;
+    update->var = temp;
+    update->elementType = reader->ret;
+    update->type = writer->ret;
+    assign = update;
 }
 
 ExprPtr Sema::coerce(ExprPtr expr, TypePtr target, bool explicitOnly,
@@ -1343,6 +2169,7 @@ bool Sema::canImplicit(TypePtr from, TypePtr to) {
     if (to->kind == TypeKind::Dynamic)
         return from->kind != TypeKind::Pointer &&
                from->kind != TypeKind::File &&
+               from->kind != TypeKind::Bytes &&
                from->kind != TypeKind::Vector &&
                from->kind != TypeKind::Struct;
     if (from->kind == TypeKind::Dynamic) return to->kind == TypeKind::Bool;
@@ -1389,6 +2216,7 @@ bool Sema::canExplicit(TypePtr from, TypePtr to) {
     if (to->kind == TypeKind::Dynamic)
         return from->kind != TypeKind::Pointer &&
                from->kind != TypeKind::File &&
+               from->kind != TypeKind::Bytes &&
                from->kind != TypeKind::Vector &&
                from->kind != TypeKind::Struct;
     if (from->kind == TypeKind::Dynamic) {
@@ -1438,6 +2266,8 @@ void Sema::run() {
             hasStdFile_ = true;
         } else if (import.name == "Rnd_O") {
             hasRnd_ = true;
+        } else if (import.name == "Sys") {
+            hasSys_ = true;
         } else if (import.name == "Vector") {
             hasVector_ = true;
         } else if (import.name == "assembly") {
@@ -1461,6 +2291,7 @@ void Sema::run() {
 
     registerStructs();
     registerFunctions();
+    resolveConstants();
     resolveFieldDefaults();
     checkEntryPoint();
 

@@ -9,10 +9,15 @@
 | Function | Signature | Behaviour |
 |---|---|---|
 | `print` | `dynamic -> dynamic` | Prints the value plus a newline; returns the value so calls chain. |
+| `eprint` | `dynamic -> dynamic` | Same, but writes to stderr (diagnostics stay off stdout). |
 | `input` | `void input(string* buffer)` | Reads one line from stdin, strips trailing CR/LF. **Buffer ≥4096 bytes** — `alloc(4096)`. Lines longer than 4095 bytes stay in stdin for the next read; EOF yields an empty string. |
 | `getch` | `void getch(char* buffer)` | Reads one byte. Raw mode on a TTY (terminal restored after); EOF stores 0. |
 | `alloc` | `string alloc(int64 bytes)` | Zeroed heap allocation, 1..67108864 bytes; aborts on bad size/OOM. |
 | `strlen` | `int64 strlen(string text)` | Byte length. |
+| `parse_int` | `int64 parse_int(string text, int64 base)` | Optional sign, `_` separators, decimal, `0x` hex, `0b` binary. `base` is 0 (auto) or 2..36; prefixes must match an explicit base. Malformed input/overflow → `paper runtime error: parse_int: ...`, exit 1. |
+| `parse_float` | `double parse_float(string text)` | `strtod` digits/fraction/exponent; `_` ignored. Malformed/range error → `paper runtime error: parse_float: ...`, exit 1. |
+| `bytes_alloc` | `bytes bytes_alloc(int64 n)` | `n` zeroed bytes, 0..67108864. |
+| `bytes_from_string` | `bytes bytes_from_string(string s)` | Copies the string bytes into a new buffer. |
 
 `string` converts implicitly to the `string*`/`char*` buffer parameters:
 
@@ -45,13 +50,68 @@ int64 count = log.read(buffer);
 | `append` | `file handle.append(dynamic text)` | Appends the printable form, no newline, returns the handle. |
 | `write` | `file handle.write(dynamic text)` | Truncates, writes printable form, no newline, returns the handle. |
 | `read` | `int64 handle.read(dynamic* buffer)` | Reads up to 4095 bytes from the file start into the buffer (≥4096 bytes), NUL-terminates, returns the byte count. |
+| `size` | `int64 handle.size()` / `int64 file.size(file handle)` | Current file size in bytes. |
+| `read_at` | `bytes handle.read_at(int64 offset, int64 length)` | Seeks and returns exactly the bytes read (empty past EOF), preserving embedded NULs. Offset ≥ 0; length 0..67108864. |
+| `write_bytes` | `file handle.write_bytes(bytes data)` | Truncates and writes raw bytes, returns the handle. |
+| `append_bytes` | `file handle.append_bytes(bytes data)` | Appends raw bytes, returns the handle. |
 
 * `file.open` is a static constructor; the rest are methods. Chaining works:
-  `file.open("x.log").write("ready");`.
+  `file.open("x.log").write("ready");`. `file.size(handle)` is also accepted as
+  a static-style call.
 * A zero handle is not open — using it is a runtime error.
 * Each op opens and closes the path, so text written by `append` is visible to
   `read` in the same program.
 * Formatting matches `print` (strings, numbers, chars, bools, wide strings).
+* Random access uses `fseek`/`fread`/`fwrite`; `read_at`/`write_bytes`/
+  `append_bytes` are binary-safe.
+
+## Sys
+
+```paper
+<IMPORT>Sys<IMPORT>
+
+print(sys.env("HOME"));                    // "" when unset
+print(sys.run("true"));                    // 0
+bytes out = bytes_alloc(0);
+print(sys.run_capture("echo out; echo err 1>&2", out));
+print(out.to_string());                    // combined stdout+stderr
+```
+
+* `sys.run` runs through `/bin/sh` and returns the exit code (`128 + signal`,
+  `-1` when the shell cannot start).
+* `sys.run_capture` replaces `out` with combined stdout+stderr and returns the
+  exit code.
+* `sys.env` returns the environment value or `""`.
+* These are the primitives the driver uses for `as`, `g++`, `ld -r` and
+  `PAPER_LIBDIR`/`PAPER_LIBPATH`.
+
+## Bytes
+
+```paper
+<IMPORT>MainLib<IMPORT>
+
+bytes b = bytes_from_string("bin");
+b.append_char('\0');
+b.append_string("tail");
+b[0] = 'B';
+print(b.length());
+print(b[0]);
+bytes copy = bytes_alloc(4);
+copy.append_bytes(b);
+print(copy.length());
+print(b.equals("Bin"));   // false: embedded NUL is data
+```
+
+* `bytes` is an 8-byte handle to a growable binary-safe buffer with an explicit
+  length. Embedded NULs are data.
+* `b[i]` reads/writes one `char`; OOB reads abort
+  (`paper runtime error: bytes: index out of range`), OOB writes grow and
+  zero-fill.
+* `length`, `append_char`, `append_string`, `append_bytes` (self-append safe),
+  `append_int(value, base)` (10 decimal, 16 lowercase two's-complement hex;
+  other bases abort), `to_string`, `equals`.
+* Buffers double on growth under the 64 MiB cap and are shared by handle.
+  `bytes` does not convert to `dynamic`.
 
 ## Rnd_O
 
@@ -84,8 +144,10 @@ print(values[1]);         // 10
 ```
 
 * `Vector<T> v;` allocates an empty vector; `T` is any scalar-sized type
-  (integers, bool, char, floats, strings, `dynamic`, `file`, pointers, nested
-  vectors). Element size must be 1..16 bytes.
+  (integers, bool, char, floats, strings, `dynamic`, `file`, `bytes`, pointers,
+  nested vectors, or struct/class handles). Element size must be 1..16 bytes.
+  `Vector<Struct>` stores shared 8-byte handles and is exported as
+  `Vector<Name>`.
 * `v[i]` reads/writes one element; the index must be an integer. Reads out of
   range abort; writes grow the vector and zero-fill the gap.
 * `v.append(x)` converts `x` to `T`; `v.length()` returns `int64`.
@@ -253,13 +315,16 @@ A normal ELF64 relocatable object with a non-alloc PROGBITS section read by the
 compiler itself; no `nm`/`objcopy`/linker script. Text format:
 
 ```text
-paperlib 1
+paperlib 2
 name mathlib
 import MainLib
 import Vector
+const MAX_TOKENS int64 4096
+const PREFIX string 70617065723a
 fn add int64 int64,int64
 fn join string string,string
 fn sum int64 Vector<int64>
+fn node_total int64 Vector<Node>
 struct Vec2 struct 16 x:int64:0,y:int64:8
 struct Counter class 8 value:int64:0:private
 method Counter add int64 int64
@@ -269,15 +334,19 @@ clib m
 
 * `name <LibraryName>` must match the import name.
 * `import <ImportedName>` records direct imports.
+* `const <name> <type> <value>` exports a compile-time constant (`paperlib 2`).
+  Values are decimal for bool/char/integers, `0x`+16 hex digits for double, hex
+  bytes for string (`-` = empty). Consumers inline them; no symbol exists.
 * `fn <name> <return-type> [<param-type>,...]` records every exported function.
 * `struct <Name> <struct|class> <size> <field>:<type>:<offset>[:private][,...]`
   records the final layout in declaration order (including field privacy).
 * `method <Struct> <name> <return-type> [<p1>,<p2>,...]` omits the hidden `this`.
 * `clib <name>` records a `<C_LIB>` the consumer must add to its link line.
-* Type names use the language spellings (`int64`, `Vector<int64>`, `string*`,
-  `dynamic`, ...). Unknown keys, duplicate struct/method names, bad sizes and
-  out-of-bounds offsets are hard errors. Objects must be rebuilt when the
-  metadata version changes.
+* Type names use the language spellings (`int64`, `Vector<int64>`, `bytes`,
+  `Vector<Node>`, `string*`, `dynamic`, ...). Unknown keys, duplicate
+  struct/method/constant names, bad sizes and out-of-bounds offsets are hard
+  errors. Version 1 is still read (without constants); objects must be rebuilt
+  when the metadata version changes.
 * Struct field types and method signatures are resolved in a post-pass, so a
   struct may name another struct declared later in the same object.
 * Imported structs are installed before consumer checking and marked imported:
@@ -400,10 +469,31 @@ function<int> main() {
 `examples/paperwindow.paper` caps the polling loop from `argv[1]` and exits 1
 with a message when no display exists, so it builds and runs headless.
 
+## Paper-hosted runtime
+
+`runtime/` re-implements the runtime in Paper:
+
+```sh
+make runtime                       # runtime/paper_runtime.o
+./paper run app.paper --runtime runtime/paper_runtime.o
+```
+
+`MainLib.paper`, `StdFileIO.paper`, `Rnd_O.paper` and `Vector.paper` keep the
+exact `paper_print`, `paper_alloc`, `paper_strlen`, `paper_vec_*`,
+`paper_file_*`, `paper_bytes_*`, `paper_args_create`, `paper_rnd`,
+`paper_parse_*` and `paper_sys_*` symbols and fail-closed error text. They are
+compiled with `--runtime-symbols` (asm names `paper_<name>`, public embedded C
+bodies) and merged with `ld -r` by `runtime/build.sh`. Low-level tag/byte work
+uses embedded C bodies; inline-assembly shims preserve the two-word dynamic
+return. The C++ runtime in `src/runtime.cpp` remains the default;
+`make test` builds the Paper runtime and runs a representative slice.
+
 ## install.sh
 
 `./install.sh` builds the compiler, installs it to `/bin/paper`, and compiles
 every `math/*.paper`, `libs/*.paper`, `PaperWindow/*.paper` and
-`StringMath/*.paper` into `/lib/paper`. `PAPER_BINDIR` and `PAPER_LIBDIR`
-override the destinations; each step retries through `sudo` only when the
-direct write is refused.
+`StringMath/*.paper` into `/lib/paper`. It also builds the four runtime sources
+with `--runtime-symbols` and installs the merged object as
+`/lib/paper/paper_runtime.o` (failure keeps only the C++ runtime).
+`PAPER_BINDIR` and `PAPER_LIBDIR` override the destinations; each step retries
+through `sudo` only when the direct write is refused.

@@ -18,7 +18,7 @@ The deal:
 * **No `main`.** Library mode rejects it; zero functions is legal but pointless.
 * **Runtime is not linked.** The `.o` keeps `paper_*` runtime symbols undefined
   until a consumer executable links against it.
-* **Rebuild after compiler changes.** Metadata is `paperlib 1`; objects from
+* **Rebuild after compiler changes.** Metadata is `paperlib 2`; objects from
   older builds are rejected at import.
 
 Language syntax: see the `paper` skill. This skill covers the packaging layer.
@@ -159,14 +159,18 @@ make test
 ## Metadata contract
 
 ```text
-paperlib 1
+paperlib 2
 name geo
 import MainLib
+const GEO_SCALE int64 3
+const GEO_TAG string 67656f
 fn sum int64 Vec2*
 fn push int64 Stack*
 fn geo_sum int64 Vec2*
+fn node_total int64 Vector<Node>
 struct Vec2 struct 16 x:int64:0,y:int64:8
 struct Stack class 8 depth:int64:0:private
+struct Node struct 16 value:int64:0,next:Node:8
 method Vec2 sum int64
 method Stack push int64
 ```
@@ -174,11 +178,19 @@ method Stack push int64
 * Every non-builtin function is recorded as `fn` — including methods, whose
   hidden `this` is the first parameter type. `method` lines repeat the callable
   signature without `this` and bind it to the owning struct.
+* `const <name> <type> <value>` exports compile-time constants (version 2).
+  Values are decimal for bool/char/integers, `0x`+16 hex digits for double, hex
+  bytes for string (`-` = empty). The consumer inlines them; there is no symbol.
 * `struct` records size and every field offset, so the consumer allocates the
-  same layout; `dynamic` fields take 16 bytes, other fields 8.
+  same layout; `dynamic` fields take 16 bytes, other fields 8. Struct fields may
+  refer to the same struct (`Node next`) or another imported struct.
+* `Vector<Name>` is a valid metadata type and the consumer installs the
+  imported struct before checking it.
 * `clib` lines are C libraries the consumer link line must include.
-* Unknown keys, duplicate structs/methods, unaligned sizes and out-of-bounds
-  offsets are hard import errors.
+* Unknown keys, duplicate structs/methods/constants, unaligned sizes and
+  out-of-bounds offsets are hard import errors.
+* Readers accept `paperlib 1` (no constants) and `paperlib 2`; producers always
+  emit version 2.
 
 Full details: `references/build-and-link.md`.
 
@@ -222,7 +234,7 @@ More diagnostics and recipes: `references/recipes.md`.
 ## References
 
 * `references/build-and-link.md` — driver pipeline, output/search rules,
-  exported symbols, full `paperlib 1` metadata contract, C bridge merge,
+  exported symbols, full `paperlib 2` metadata contract, C bridge merge,
   `install.sh` integration, `--keep`.
 * `references/export-surface.md` — designing the exported API: naming,
   versioning, init vs defaults, handle ownership, field/method privacy,

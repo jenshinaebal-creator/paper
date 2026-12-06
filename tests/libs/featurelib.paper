@@ -1,0 +1,68 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Vector<IMPORT>
+
+const int64 FEATURE_LIMIT = 3;
+const string FEATURE_TAG = "feat";
+const double FEATURE_HALF = 0.5;
+const bool FEATURE_ON = true;
+const char FEATURE_CHAR = 'F';
+
+struct Node {
+    int value;
+    Node next;
+}
+
+function<int64> node_total(Vector<Node>: nodes) {
+    int64 total = 0;
+    int i = 0;
+    while (i < nodes.length()) {
+        total += nodes[i].value;
+        i += 1;
+    }
+    return total;
+}
+
+function<int> limit_plus(int: value) {
+    return value + FEATURE_LIMIT;
+}
+
+function<string> tag() {
+    return FEATURE_TAG;
+}
+
+function<int64> bytes_len(bytes: data) {
+    return data.length();
+}
+
+function<bytes> make_bytes(string: text) {
+    return bytes_from_string(text);
+}
+
+class LibMap {
+public Vector<string> keys;
+public Vector<int> values;
+
+public function<int> at(string: key) {
+    int i = 0;
+    while (i < keys.length()) {
+        if (keys[i] == key) {
+            return values[i];
+        }
+        i += 1;
+    }
+    return -1;
+}
+
+public function<void> set(string: key, int: value) {
+    int i = 0;
+    while (i < keys.length()) {
+        if (keys[i] == key) {
+            values[i] = value;
+            return;
+        }
+        i += 1;
+    }
+    keys.append(key);
+    values.append(value);
+}
+}

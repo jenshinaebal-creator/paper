@@ -1,0 +1,8 @@
+<IMPORT>MainLib<IMPORT>
+
+function<int> main() {
+    eprint("diagnostic");
+    eprint(42);
+    print("stdout only");
+    return 0;
+}

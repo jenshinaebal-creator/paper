@@ -1,0 +1,6 @@
+const int64 LIMIT = 1;
+
+function<int> main() {
+    LIMIT = 2;
+    return 0;
+}

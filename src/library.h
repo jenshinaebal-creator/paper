@@ -33,6 +33,15 @@ struct LibraryMethod {
     std::vector<std::string> params;
 };
 
+// A compile-time constant exported by a library. Values are canonical text:
+// decimal for bool/char/integers, 0x + 16 hex digits for double, and hex bytes
+// for string ('-' means the empty string).
+struct LibraryConstant {
+    std::string name;
+    std::string typeName;
+    std::string valueText;
+};
+
 struct LibraryInfo {
     std::string name;
     std::string objectPath;
@@ -44,6 +53,7 @@ struct LibraryInfo {
     std::vector<LibraryFunction> functions;
     std::vector<LibraryStruct> structs;
     std::vector<LibraryMethod> methods;
+    std::vector<LibraryConstant> constants;
 };
 
 using LibraryMap = std::map<std::string, LibraryInfo>;

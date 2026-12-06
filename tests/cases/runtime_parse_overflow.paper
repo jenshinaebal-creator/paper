@@ -1,0 +1,6 @@
+<IMPORT>MainLib<IMPORT>
+
+function<int> main() {
+    print(parse_int("99999999999999999999", 10));
+    return 0;
+}

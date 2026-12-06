@@ -1,0 +1,36 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Vector<IMPORT>
+<IMPORT>featurelib<IMPORT>
+
+function<int> main() {
+    Node first;
+    Node second;
+    Node third;
+    first.value = 5;
+    second.value = 7;
+    third.value = 9;
+    Vector<Node> nodes;
+    nodes.append(first);
+    nodes.append(second);
+    nodes.append(third);
+    print(node_total(nodes));
+
+    print(limit_plus(4));
+    print(tag());
+    bytes data = make_bytes("abcd");
+    print(bytes_len(data));
+    print(data.to_string());
+
+    print(FEATURE_LIMIT);
+    print(FEATURE_TAG);
+    print(FEATURE_HALF);
+    print(FEATURE_ON);
+    print(FEATURE_CHAR);
+
+    LibMap scores;
+    scores["x"] = 1;
+    scores["x"] += 2;
+    print(scores["x"]);
+    print(scores["missing"]);
+    return 0;
+}

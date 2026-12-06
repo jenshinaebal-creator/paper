@@ -28,6 +28,7 @@ TypePtr utf16Type() { static TypePtr t = make(TypeKind::Utf16); return t; }
 TypePtr charType() { static TypePtr t = make(TypeKind::Char); return t; }
 TypePtr dynamicType() { static TypePtr t = make(TypeKind::Dynamic); return t; }
 TypePtr fileType() { static TypePtr t = make(TypeKind::File); return t; }
+TypePtr bytesType() { static TypePtr t = make(TypeKind::Bytes); return t; }
 
 TypePtr pointerTo(TypePtr pointee) {
     return make(TypeKind::Pointer, std::move(pointee));
@@ -80,6 +81,7 @@ TypePtr parseTypeName(const std::string &name) {
     if (name == "char") return charType();
     if (name == "dynamic") return dynamicType();
     if (name == "file") return fileType();
+    if (name == "bytes") return bytesType();
     // Anything else is a struct/class name; sema checks that it was declared.
     return structType(name);
 }
@@ -102,6 +104,7 @@ std::string nameOf(const TypePtr &t) {
         case TypeKind::Dynamic: return "dynamic";
         case TypeKind::Pointer: return nameOf(t->pointee) + "*";
         case TypeKind::File: return "file";
+        case TypeKind::Bytes: return "bytes";
         case TypeKind::Vector: return "Vector<" + nameOf(t->element) + ">";
         case TypeKind::Struct: return t->structName;
     }

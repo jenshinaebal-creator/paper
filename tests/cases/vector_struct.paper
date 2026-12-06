@@ -1,0 +1,51 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Vector<IMPORT>
+
+struct Pair {
+    int a;
+    int b;
+}
+
+class Box {
+public int value = 7;
+}
+
+function<int> total(Vector<Pair>: pairs) {
+    int sum = 0;
+    int i = 0;
+    while (i < pairs.length()) {
+        sum += pairs[i].a + pairs[i].b;
+        i += 1;
+    }
+    return sum;
+}
+
+function<int> main() {
+    Vector<Pair> pairs;
+    Pair first;
+    first.a = 1;
+    first.b = 2;
+    pairs.append(first);
+    Pair second;
+    second.a = 3;
+    second.b = 4;
+    pairs.append(second);
+    print(pairs.length());
+    print(pairs[0].a);
+    pairs[1].b = 40;
+    print(total(pairs));
+
+    Vector<Box> boxes;
+    Box box;
+    boxes.append(box);
+    print(boxes[0].value);
+
+    Vector<Vector<Pair>> nested;
+    nested.append(pairs);
+    print(nested[0].length());
+
+    Vector<Pair> copy = pairs;
+    copy[0].a = 99;
+    print(pairs[0].a);
+    return 0;
+}

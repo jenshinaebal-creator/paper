@@ -1,0 +1,33 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>StdFileIO<IMPORT>
+
+function<int> main() {
+    file f = file.open("/tmp/paper_test_random.bin");
+    bytes data = bytes_from_string("ab");
+    data.append_char('c');
+    data.append_char('\0');
+    data.append_char('d');
+    f.write_bytes(data);
+    print(f.size());
+
+    bytes middle = f.read_at(1, 2);
+    print(middle.to_string());
+    print(middle.length());
+    bytes past = f.read_at(10, 4);
+    print(past.length());
+
+    bytes all = f.read_at(0, 100);
+    print(all.length());
+    print(all[3] == '\0');
+    print(all[0]);
+    print(all[4]);
+
+    bytes more = bytes_from_string("XY");
+    f.append_bytes(more);
+    print(file.size(f));
+    bytes grown = f.read_at(0, 100);
+    print(grown.length());
+    print(grown[5]);
+    print(grown[6]);
+    return 0;
+}

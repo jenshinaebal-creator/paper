@@ -1,6 +1,6 @@
 ---
 name: Paper
-description: Write, edit and debug Paper (.paper) programs — the statically typed, compiled language implemented in this repo. Use when creating or changing .paper files, declaring structs/classes and methods, using MainLib/StdFileIO/Rnd_O/Vector, wrapping C, or fixing Paper compile/runtime errors. For packaging code as a reusable `.o` library (exports, metadata, dependencies, consumers), load the `paper-library` skill.
+description: Write, edit and debug Paper (.paper) programs — the statically typed, compiled language implemented in this repo. Use when creating or changing .paper files, declaring structs/classes and methods, using MainLib/StdFileIO/Rnd_O/Sys/Vector/bytes, wrapping C, or fixing Paper compile/runtime errors. For packaging code as a reusable `.o` library (exports, metadata, dependencies, consumers), load the `paper-library` skill.
 ---
 
 # Paper
@@ -61,6 +61,8 @@ make                                   # build ./paper (compiler)
 ./paper asm prog.paper                 # inspect generated assembly
 ./paper compile lib.paper --library    # -> /lib/paper/lib.o (see paper-library skill)
 PAPER_LIBDIR=/tmp/paper-libs ./paper run app.paper
+make runtime                           # optional Paper-hosted runtime object
+./paper run app.paper --runtime runtime/paper_runtime.o
 make test                              # end-to-end suite
 ./install.sh                           # compiler + bundled libraries
 ```
@@ -88,9 +90,10 @@ function<int> main() {
 ## Cheat sheet (memorize before writing)
 
 ```paper
-<IMPORT>MainLib<IMPORT>          // print, input, getch, alloc, strlen
-<IMPORT>StdFileIO<IMPORT>        // file type + open/append/write/read
+<IMPORT>MainLib<IMPORT>          // print, eprint, input, getch, alloc, strlen, parse, bytes
+<IMPORT>StdFileIO<IMPORT>        // file type + open/append/write/read/size/read_at
 <IMPORT>Rnd_O<IMPORT>            // rnd
+<IMPORT>Sys<IMPORT>              // sys.run, sys.run_capture, sys.env
 <IMPORT>Vector<IMPORT>           // Vector<T>
 <IMPORT>assembly<IMPORT>         // inline__asm__
 
@@ -138,18 +141,22 @@ function<int> main(int: argc, Vector<string>: argv) {
 ### Types
 
 `int8 int16 int32 int64 int bool char float double string wstring strutf16
-dynamic file` + `Vector<T>` + opaque `T*` + declared `struct`/`class` names.
-`int` = `int64`. `void` is a return type only.
+dynamic file bytes` + `Vector<T>` + opaque `T*` + declared `struct`/`class`
+names. `int` = `int64`. `void` is a return type only.
 
 * `Vector<T>` is an 8-byte handle to a heap vector; `T` is a scalar-sized type
-  (1..16 bytes, including strings, `dynamic`, `file`, pointers, nested vectors).
+  (1..16 bytes, including strings, `dynamic`, `file`, `bytes`, pointers, nested
+  vectors, and struct/class handles: `Vector<Struct>` is supported).
+* `bytes` is an 8-byte handle to a growable binary buffer with an explicit
+  length: `b[i]`, `length`, `append_char/string/bytes/int`, `to_string`,
+  `equals`. Requires `MainLib`; does not convert to `dynamic`.
 * A `struct`/`class` value is an 8-byte handle to a heap object. Fields occupy
   8-byte slots in declaration order; `dynamic` takes 16 bytes. `Name*` is the
   same address, and `Name` converts implicitly to `Name*`.
 * `Name` and `Name*` support `.field` access (read, write, compound assign) and
   method calls. Struct values do not convert to `dynamic`, do not support
-  arithmetic or `==`, and the documented language does not support
-  `Vector<Struct>`, struct literals or structs in C signatures.
+  arithmetic or `==`, and the documented language does not support struct
+  literals or structs in C signatures. Self/cyclic fields are legal handles.
 
 ```paper
 int x = 5;
@@ -157,9 +164,21 @@ int: y = 6;              // colon form also legal
 dynamic d = "text";      // a dynamic LOCAL requires an initializer
 string buf = alloc(4096);
 Vector<int> nums;        // declaration allocates an empty vector
+bytes data;              // empty non-null binary buffer
 point p;                 // struct point { int x; int y; } must be declared
 point q = p;             // copies the handle: q and p share one object
 ```
+
+Top-level compile-time constants are inlined and have no storage:
+
+```paper
+const int64 MAX_TOKENS = 4096;
+const string PREFIX = "paper:";
+const int64 DOUBLE_MAX = MAX_TOKENS * 2;
+```
+
+Initializers are literals or constant expressions (unary/arithmetic/comparison,
+string `+`, casts, earlier constants). Assignment and duplicates are errors.
 
 ### Operators
 
@@ -201,13 +220,21 @@ while (cond) {
 | | |
 |---|---|
 | `print(v)` | `dynamic -> dynamic`, prints value + newline |
+| `eprint(v)` | same, to stderr (diagnostics stay off stdout) |
 | `input(buf)` | reads a line; **buf must be ≥4096 bytes** (`alloc(4096)`) |
 | `getch(buf)` | one byte into `char*` |
 | `alloc(n)` | zeroed string buffer, 1..67108864 bytes |
 | `strlen(s)` | byte length |
-| `file.open(name)` | returns a handle; `.open`, `.append`, `.write`, `.read` |
+| `parse_int(s, base)` | decimal/0x/0b/underscore/sign; base 0 or 2..36; aborts on bad input |
+| `parse_float(s)` | digits/fraction/exponent; aborts on bad input |
+| `bytes_alloc(n)`, `bytes_from_string(s)` | new binary buffer |
+| `b.length/append_char/append_string/append_bytes/append_int/to_string/equals` | bytes API; `b[i]` reads/writes a char |
+| `file.open(name)` | returns a handle; `.open`, `.append`, `.write`, `.read`, `.size`, `.read_at`, `.write_bytes`, `.append_bytes` |
+| `file.size(h)` / `h.size()` | file size |
 | `rnd(min, max, buf)` | int or double; **buf must be ≥64 bytes** |
+| `sys.run(cmd)`, `sys.run_capture(cmd, out)`, `sys.env(name)` | shell exit code, combined capture, environment |
 | `v.append(x)`, `v.length()`, `v[i]` | Vector API; reads OOB abort, writes grow |
+| map sugar `m["k"]` | `at(string)` / `set(string, T)` on a struct |
 | `<IMPORT>math<IMPORT>` | bundled pure-Paper `math_*` functions |
 | `<IMPORT>StringMath<IMPORT>` | bundled byte-string class `strmath` |
 | `<IMPORT>PaperWindow<IMPORT>` | bundled X11 `Mouse` + `PaperWindow` |
@@ -228,12 +255,15 @@ Details: `references/stdlib.md`.
 5. **`return TYPE: expr;` must match the declared return type**, and a non-void
    function must return on every path (falling off aborts at runtime).
 6. **Import before use**: `Vector` for `Vector<T>`, `StdFileIO` for `file`,
-   `Rnd_O` for `rnd`, `MainLib` for `print`/`input`/`alloc`/`strlen`/`getch`,
+   `Rnd_O` for `rnd`, `Sys` for `sys.*`, `MainLib` for
+   `print`/`eprint`/`input`/`alloc`/`strlen`/`getch`/`parse_*`/`bytes_*`,
    `assembly` for `inline__asm__` (lowercase). Imported libraries by basename.
 7. **Buffers are sized explicitly** — `alloc(4096)` for `input`/`file.read`,
    `alloc(64)` for `rnd`. Never pass a string literal as a writable buffer.
+   Use `bytes` + `read_at`/`write_bytes` for binary-safe data.
 8. **No globals and no top-level statements** — everything executable lives in
    `main`; shared state is passed as parameters, returned, or held in a struct.
+   Top-level `const` declarations are compile-time values, not storage.
 9. **Strings are immutable/pointer-like**: `s[i]` is illegal; write through
    `input`/`getch` buffers or struct fields. For byte reads, copies and byte
    search, use the bundled `StringMath` class (`str_get_pos`, `substr`,
@@ -245,7 +275,8 @@ Details: `references/stdlib.md`.
 
 * `references/language.md` — full spec digest: lexical rules, types,
   structs/classes, methods, conversions, dynamic values, entry points, errors.
-* `references/stdlib.md` — MainLib, StdFileIO, Rnd_O, Vector, inline asm,
+* `references/stdlib.md` — MainLib, StdFileIO, Sys, bytes, Rnd_O, Vector,
+  inline asm,
   C interop, libraries/metadata, bundled math, StringMath and PaperWindow.
 * `references/recipes.md` — copy-paste programs (args, vectors, structs,
   classes, stdin, files, random, libraries, C interop) and an error cookbook

@@ -67,7 +67,7 @@ function<int64> json_lib_version() { return 2; }
 
 Consumers can compare at startup. Real rebuild discipline still matters: after
 changing a library, rebuild consumers against the new `.o`; the compiler does
-not embed a hash check beyond the `paperlib 1` format version.
+not embed a hash check beyond the `paperlib 2` format version.
 
 ## 4. Construction: defaults do not cross the boundary
 
@@ -134,6 +134,14 @@ Consequences:
 * A method-only class with no fields is legal: an empty layout is recorded as
   8 bytes, so a consumer's `Object value;` still allocates a valid zeroed
   handle. Use that shape for stateless APIs (the bundled `StringMath` does).
+* Self-referential fields (`struct Node { Node next; }`) export an 8-byte handle
+  field and cannot recurse the layout: the cycle is recorded, not expanded.
+* `Vector<Name>` is a valid exported parameter/return/element type; the consumer
+  installs `Name` first, then resolves the element type. `bytes` exports as the
+  built-in `bytes` spelling and needs `MainLib` in the consumer.
+* Top-level `const` values export as `const` metadata and inline into the
+  consumer; they have no symbol. Use them for token kinds, limits and string
+  constants instead of duplicate literals.
 
 ## 6. Visibility that actually survives
 

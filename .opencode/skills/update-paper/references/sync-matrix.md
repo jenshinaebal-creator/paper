@@ -45,7 +45,7 @@ matches / stale / missing / contradiction.
 | Topic | AGENTS.md | README.md | docs.html | Skills | Evidence |
 |---|---|---|---|---|---|
 | Library naming, output path, `PAPER_LIBDIR`/`PAPER_LIBPATH`, search order | Libraries (.o) | Libraries (.o), Commands | #compiling-library, #library-example | `paper-library/SKILL.md` output rules, `build-and-link.md` | `src/main.cpp:resolveLibraryOutput`, `librarySearchDirs`; run a build |
-| Exported symbols and metadata `paperlib 1` | Libraries (.o) | Libraries (.o) | #library-metadata, #library-dependencies | `paper-library/SKILL.md` metadata, `build-and-link.md` | `readelf -p .paper_exports`, `nm -g`, `src/main.cpp:libraryMetadata` |
+| Exported symbols and metadata `paperlib 2` | Libraries (.o) | Libraries (.o) | #library-metadata, #library-dependencies | `paper-library/SKILL.md` metadata, `build-and-link.md` | `readelf -p .paper_exports`, `nm -g`, `src/main.cpp:libraryMetadata` |
 | Struct/class export, defaults, privacy | Libraries (.o) | Libraries (.o) | #library-metadata | `paper-library/export-surface.md`, `paper/SKILL.md` structs | `tests/libs/structlib.paper` + consumer; defaults/private probes |
 | Dependency chains, cycles, transitive linking | Libraries (.o) | Libraries (.o) | #library-dependencies | `paper-library/SKILL.md` rule 7, `recipes.md` #5 | build `basemath → geomath → app`, drop direct import |
 | C inside a library (bridge merge, prefixed wrappers, `clib`) | C interoperability | C interoperability | #c-libraries | `paper-library/SKILL.md` rule 8, `build-and-link.md` C interop | `tests/libs/cmathlib.paper`, `grep -a clib`, `nm` wrapper |

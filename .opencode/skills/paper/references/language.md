@@ -23,6 +23,7 @@ working digest; check `paper --version` for the compiler in use.
 <IMPORT>MainLib<IMPORT>
 <IMPORT>StdFileIO<IMPORT>
 <IMPORT>Rnd_O<IMPORT>
+<IMPORT>Sys<IMPORT>
 <IMPORT>Vector<IMPORT>
 <IMPORT>assembly<IMPORT>          // lowercase; enables inline__asm__
 ```
@@ -40,12 +41,14 @@ C uses separate tags:
 <C_LIB>-l:libX11.so.6<C_LIB>     // leading '-' passes through verbatim
 ```
 
-Built-in names `MainLib`, `StdFileIO`, `Rnd_O`, `Vector`, `assembly` are
+Built-in names `MainLib`, `StdFileIO`, `Rnd_O`, `Sys`, `Vector`, `assembly` are
 reserved and always take precedence over `.o` lookup.
 
 ## Entry point
 
-Only `main`, and it must be a function — no top-level code, no global variables.
+Only `main`, and it must be a function — no top-level code, no global
+variables. Top-level `const` declarations are compile-time values with no
+storage.
 
 ```paper
 function<int> main() { return 0; };
@@ -76,15 +79,17 @@ function<int> main(int: argc, string*: argv) { ... };          // raw C argv, op
 | `strutf16` | `uint16_t*` UTF-16 | literals `u"..."` |
 | `dynamic` | 16-byte tag+payload | tagged value, see below |
 | `T*` | opaque 8-byte pointer | no deref, indexing or arithmetic; struct pointers support `.field` and method calls |
-| `file` | 8-byte handle | requires `StdFileIO` |
-| `Vector<T>` | 8-byte handle | requires `Vector`; scalar element size 1..16 bytes |
+| `file` | 8-byte handle | requires `StdFileIO`; `size`/`read_at`/`write_bytes`/`append_bytes` added |
+| `bytes` | 8-byte handle | requires `MainLib`; binary-safe growable buffer with explicit length |
+| `Vector<T>` | 8-byte handle | requires `Vector`; scalar element size 1..16 bytes, including struct handles |
 | `struct`/`class` `Name` | 8-byte handle to a heap object | fields on 8-byte slots; `dynamic` field takes 16 |
 | `Name*` | same address as `Name` | implicit from `Name`; field access and methods work |
 | `void` | — | return type only |
 
-Nested vectors and `dynamic`/`file` elements are allowed in `Vector<T>`.
-Structs in `Vector<T>`, `dynamic` and C signatures are not part of the supported
-language (see the limits section).
+Nested vectors, `bytes` and `dynamic`/`file` elements are allowed in
+`Vector<T>`. Struct/class handles are allowed too: `Vector<Name>` is supported
+and exported as `Vector<Name>`. Structs in `dynamic` and C signatures are not
+supported (see the limits section).
 
 ## Literals
 
@@ -108,8 +113,30 @@ point p;                    // allocates and applies field defaults
 
 * Locals are zero-initialized without an initializer (except local `dynamic`,
   which requires one).
-* Assigning a `Vector` or struct value copies the handle (shared storage).
+* Assigning a `Vector`, `bytes` or struct value copies the handle (shared
+  storage).
 * `void` variables are rejected. No globals.
+
+### Compile-time constants
+
+```paper
+const int64 MAX_TOKENS = 4096;
+const int32 OPCODE_ADD = 0x10;
+const bool DEBUG = false;
+const char SEPARATOR = ',';
+const double SCALE = 0.5;
+const string PREFIX = "paper:";
+const int64 DOUBLE_MAX = MAX_TOKENS * 2;
+```
+
+Top-level `const TYPE NAME = <constant expression>;` declarations have no
+storage; sema evaluates them and inlines a typed literal at each use. Types are
+integer kinds, `bool`, `char`, `double`, `string`. Initializers accept literals,
+earlier constants, unary `- + ! ~`, arithmetic/bitwise/comparison/logical
+operators, string `+` and explicit casts — no calls/methods/indexing. Duplicate
+names, function collisions, out-of-range values, non-constant initializers and
+assignment are errors. A local may shadow a constant. Libraries export
+constants in `paperlib 2` metadata.
 
 ## Structs and classes
 
@@ -155,7 +182,8 @@ public function<int64> bump() {
 ### Layout and handles
 
 * Fields occupy 8-byte slots in declaration order; `dynamic` takes 16 bytes. The
-  object size is the sum. Nested struct fields are allocated recursively.
+  object size is the sum. Nested struct fields are allocated recursively unless
+  the type already appears in the allocation chain (self/cyclic fields stay 0).
 * A struct/class value is an 8-byte **handle** to a heap object, exactly like
   `Vector` and `file`. Declaring a local without an initializer allocates
   `structSize` zeroed bytes and then evaluates each field's declared default in
@@ -163,13 +191,23 @@ public function<int64> bump() {
 * Assignment, argument passing and return copy the handle, so two names refer to
   one object. `Name` converts implicitly to a `Name*` parameter because the
   handle already is the address.
-* A struct may not contain itself by value (`struct node { node next; }` is
-  rejected).
-* A `Vector<T>` (or `file`) field inside a struct starts as a zero handle, not
-  an auto-allocated vector; assign a real vector before `append`/indexing.
-  Nested struct fields are allocated recursively.
+* Self-referential and cyclic fields are legal because a struct field is a
+  handle: `struct node { int value; node next; }` works, `p.next.x` and
+  `p.next = q` use ordinary handle rules.
+* A `Vector<T>` or `bytes` field with no initializer starts as an empty,
+  non-null handle (unlike imported declarations, which start zeroed). Nested
+  acyclic struct fields are allocated recursively.
 * An imported library struct starts with zeroed fields; its field defaults are
   not exported.
+
+### Map bracket sugar
+
+A struct/class that defines `function<T> at(string key)` and
+`function<void> set(string key, T value)` supports `m["k"]`, `m["k"] = v` and
+`m["k"] += x`. The key parameter must be `string` and both methods must use the
+same key type; the element type comes from `at`'s return type and the assigned
+value is coerced to `set`'s value parameter. Compound assignment stages the key
+and the `at` result once before calling `set`.
 
 ### Fields, `this` and methods
 
@@ -197,9 +235,8 @@ metadata format.
 ### Not supported yet
 
 Inheritance, virtual methods, constructors with parameters, static methods,
-struct literals, `Vector<Struct>`, structs in `dynamic` or in C signatures,
-C-backed methods, and structures containing themselves by value. `main` cannot
-be a method.
+struct literals, structs in `dynamic` or in C signatures, C-backed methods.
+`Vector<Struct>` is supported. `main` cannot be a method.
 
 ## Functions
 
@@ -269,9 +306,13 @@ Semantics:
 * Pointer comparisons: `==`/`!=` on identical pointer types.
 * Struct/class values support field access and method calls, not arithmetic or
   equality. Struct handles cannot convert to `dynamic`.
+* `Vector<T>` indexing `v[i]` reads or assigns one element; reads OOB abort,
+  writes grow and zero-fill. `bytes` indexing `b[i]` reads/writes a `char` with
+  the same rules. A struct/class with `at`/`set` supports `m[k]`.
 * Compound assignment computes in the promoted type and truncates back
   (`int8 x; x += 1;` wraps). Compound assignment to a field works; compound
-  assignment to a `Vector` element is rejected.
+  assignment to a `Vector`/`bytes` element is rejected. Struct map sugar
+  (`m[k] += x`) is the exception and stages the key once.
 * No `++`/`--`, ternary, `for`, `do`, `switch`, or user-defined operators.
 
 ## Casts and conversions
@@ -282,7 +323,7 @@ Parenthesize larger ones: `double: (a + b)`.
 Implicit (assignment, arguments, initializers, returns):
 
 * any supported scalar/string value → `dynamic`; `dynamic -> bool` truthiness;
-  pointers, `file`, `Vector` and struct handles are rejected;
+  pointers, `file`, `bytes`, `Vector` and struct handles are rejected;
 * integer widening; `bool`/`char` → integer; integer → `float`/`double`;
   `float` → `double`;
 * integer literals into narrower integer types when the value fits; float
@@ -342,8 +383,11 @@ loop. `break`/`continue` only inside loops.
 
 Integer division/modulo by zero, failed/incorrect `dynamic` casts, invalid
 `dynamic` operations, missing return from a non-void function, invalid `alloc`
-size, out of memory, out-of-range `Vector` read, invalid `Vector` index,
-unopened `file` handle, failed `file.open`, `min > max` in `rnd`.
+size, out of memory, out-of-range `Vector`/`bytes` read, invalid
+`Vector`/`bytes` index, unopened `file` handle, failed `file.open`, bad
+`read_at` offset/length, malformed `parse_int`/`parse_float` input or overflow,
+invalid `bytes.append_int` base, `min > max` in `rnd`, and a failed
+`sys.run_capture` shell.
 
 Integer overflow wraps at the stored width; `INT64_MIN / -1` traps in `idiv`.
 Runtime messages look like `paper runtime error: division by zero`.
@@ -351,21 +395,26 @@ Runtime messages look like `paper runtime error: division by zero`.
 ## Known language limits
 
 * Linux x86-64 only; `getch` uses `termios`.
-* No maps, closures, exceptions, global variables or GC; `Vector<T>` is the
-  only generic type. Cross-unit sharing is via compiled `.o` libraries, not
-  source modules.
+* No built-in map/dictionary: bracket syntax is sugar over `at`/`set`. No
+  closures, exceptions, global variables or GC; `Vector<T>` is the only generic
+  type. Cross-unit sharing is via compiled `.o` libraries, not source modules.
 * Structs/classes: heap handles (assignment shares storage), no inheritance,
-  parameterised constructors, static methods or literals. Field defaults and
-  method privacy are not exported through libraries; imported fields start
-  zeroed.
-* Structs are not supported in `dynamic`, `Vector<T>` or C signatures.
-* Pointers are opaque buffers; `file`, `Vector` and struct handles never become
-  `dynamic`.
+  parameterised constructors, static methods or literals. Self/cyclic fields
+  are legal handles; field defaults and method privacy are not exported through
+  libraries, so imported fields start zeroed.
+* Structs are supported in `Vector<T>` as 8-byte handles, but not in `dynamic`
+  or C signatures.
+* Pointers are opaque buffers; `file`, `bytes`, `Vector` and struct handles
+  never become `dynamic`.
 * `file.read` reads at most 4095 bytes from the file start and needs a
-  4096-byte buffer; `rnd` writes text into a buffer it cannot size-check.
+  4096-byte buffer; use `read_at` for binary-safe random access. `rnd` writes
+  text into a buffer it cannot size-check.
+* Compile-time constants accept only literal/constant expressions and cannot be
+  assigned.
 * No vector literals, no insert/remove/clear.
 * All non-`main` library functions are exported; no private functions,
-  namespacing, symbol versioning or cyclic dependencies.
+  namespacing, symbol versioning or cyclic dependencies. Constants are exported
+  in `paperlib 2` metadata and inlined by consumers.
 * C interop works in executables and libraries, but C functions are private to
   their compilation unit and function-pointer parameters/returns are not
   supported.

@@ -24,17 +24,17 @@ namespace {
 
 using namespace paper;
 
-const char *kVersion = "0.11.0";
+const char *kVersion = "0.12.0";
 
 void usage() {
     std::cout
         << "Paper compiler " << kVersion << "\n"
         << "\n"
         << "usage:\n"
-        << "  paper build <file.paper> [-o <output>] [--keep] [--c-include <dir>] [--c-flag <flag>] [--c-link <flag>]\n"
-        << "  paper run <file.paper> [--c-include <dir>] [--c-flag <flag>] [--c-link <flag>] [-- <program args>]\n"
-        << "  paper compile <file.paper> --library [-o <output.o>] [--keep] [--c-include <dir>] [--c-flag <flag>]\n"
-        << "  paper asm <file.paper> [--library]\n"
+        << "  paper build <file.paper> [-o <output>] [--runtime <object.o>] [--keep] [--c-include <dir>] [--c-flag <flag>] [--c-link <flag>]\n"
+        << "  paper run <file.paper> [--runtime <object.o>] [--c-include <dir>] [--c-flag <flag>] [--c-link <flag>] [-- <program args>]\n"
+        << "  paper compile <file.paper> --library [-o <output.o>] [--runtime-symbols] [--keep] [--c-include <dir>] [--c-flag <flag>]\n"
+        << "  paper asm <file.paper> [--library] [--runtime-symbols]\n"
         << "  paper check <file.paper> [--library]\n"
         << "  paper --version\n"
         << "  paper --help\n";
@@ -147,7 +147,8 @@ std::vector<std::string> librarySearchDirs(const std::string &sourcePath) {
 }
 
 FrontendResult frontend(const std::string &path, bool libraryMode = false,
-                        const std::string &cPrefix = "") {
+                        const std::string &cPrefix = "",
+                        bool runtimeSymbols = false) {
     std::string source = readFile(path);
     Lexer lexer(source, path);
     auto tokens = lexer.tokenize();
@@ -160,7 +161,8 @@ FrontendResult frontend(const std::string &path, bool libraryMode = false,
             resolver.resolve(import.name, import.line, import.col);
     }
 
-    Sema sema(program, path, resolver.libraries(), libraryMode, cPrefix);
+    Sema sema(program, path, resolver.libraries(), libraryMode, cPrefix,
+              runtimeSymbols);
     sema.run();
 
     FrontendResult result;
@@ -182,13 +184,15 @@ int compileToExecutable(const std::shared_ptr<Program> &program,
                         const std::string &directory,
                         const std::vector<std::string> &linkObjects,
                         const LibraryMap &libraries,
-                        const CLinkOptions &cOptions) {
+                        const CLinkOptions &cOptions,
+                        const std::string &runtimeObject) {
     std::string assembly = CodeGen(program, sourcePath).generate();
     std::string assemblyPath = directory + "/program.s";
     std::string runtimePath = directory + "/paper_runtime.cpp";
     std::string error;
+    bool writeRuntime = runtimeObject.empty();
     if (!writeFile(assemblyPath, assembly, error) ||
-        !writeFile(runtimePath, runtimeSource(), error)) {
+        (writeRuntime && !writeFile(runtimePath, runtimeSource(), error))) {
         std::cerr << "paper: " << error << "\n";
         return 1;
     }
@@ -220,8 +224,9 @@ int compileToExecutable(const std::shared_ptr<Program> &program,
     }
 
     std::string command = shellQuote(compiler) + " -O2 -std=c++17 -o " +
-                          shellQuote(exePath) + " " + shellQuote(assemblyPath) +
-                          " " + shellQuote(runtimePath);
+                          shellQuote(exePath) + " " + shellQuote(assemblyPath);
+    if (writeRuntime) command += " " + shellQuote(runtimePath);
+    else command += " " + shellQuote(runtimeObject);
     if (!bridgeObject.empty()) command += " " + shellQuote(bridgeObject);
     for (const std::string &object : linkObjects)
         command += " " + shellQuote(object);
@@ -256,13 +261,14 @@ int compileToExecutable(const std::shared_ptr<Program> &program,
 }
 
 int commandBuild(const std::string &input, const std::string &output,
-                 bool keep, const CLinkOptions &cOptions) {
+                 bool keep, const CLinkOptions &cOptions,
+                 const std::string &runtimeObject) {
     FrontendResult result = frontend(input);
     std::string directory = makeTempDir();
     std::string exePath = output.empty() ? defaultOutput(input) : output;
     int status = compileToExecutable(result.program, input, exePath, directory,
                                      result.linkObjects, result.libraries,
-                                     cOptions);
+                                     cOptions, runtimeObject);
     if (status != 0) {
         if (!keep) removeDir(directory);
         return status;
@@ -274,13 +280,14 @@ int commandBuild(const std::string &input, const std::string &output,
 
 int commandRun(const std::string &input,
                const std::vector<std::string> &programArgs,
-               const CLinkOptions &cOptions) {
+               const CLinkOptions &cOptions,
+               const std::string &runtimeObject) {
     FrontendResult result = frontend(input);
     std::string directory = makeTempDir();
     std::string exePath = directory + "/program";
     int status = compileToExecutable(result.program, input, exePath, directory,
                                      result.linkObjects, result.libraries,
-                                     cOptions);
+                                     cOptions, runtimeObject);
     if (status != 0) {
         removeDir(directory);
         return status;
@@ -324,8 +331,9 @@ std::string libraryMetadata(const Program &program,
                             const std::string &libraryName);
 void appendLibraryMetadata(std::string &assembly, const std::string &metadata);
 
-int commandAsm(const std::string &input, bool libraryMode) {
-    FrontendResult result = frontend(input, libraryMode);
+int commandAsm(const std::string &input, bool libraryMode,
+               bool runtimeSymbols) {
+    FrontendResult result = frontend(input, libraryMode, "", runtimeSymbols);
     std::string assembly = CodeGen(result.program, input, libraryMode).generate();
     if (libraryMode) {
         std::string name = libraryNameFromOutput(defaultOutput(input) + ".o");
@@ -333,7 +341,7 @@ int commandAsm(const std::string &input, bool libraryMode) {
             throw std::runtime_error(
                 "library name '" + name +
                 "' is not a valid Paper identifier; rename the source file");
-        if (isBuiltinLibraryName(name))
+        if (isBuiltinLibraryName(name) && !runtimeSymbols)
             throw std::runtime_error(
                 "library name '" + name +
                 "' is reserved for a built-in library");
@@ -370,13 +378,20 @@ std::string libraryNameFromOutput(const std::string &output) {
 std::string libraryMetadata(const Program &program,
                             const std::string &libraryName) {
     std::ostringstream out;
-    out << "paperlib 1\n";
+    out << "paperlib 2\n";
     out << "name " << libraryName << "\n";
 
     std::set<std::string> imports;
     for (const ImportDecl &import : program.imports) {
         if (imports.insert(import.name).second)
             out << "import " << import.name << "\n";
+    }
+
+    // Constants are inlined, so the object carries values rather than symbols.
+    for (const auto &constant : program.consts) {
+        out << "const " << constant->name << " "
+            << types::nameOf(constant->type) << " " << constant->valueText
+            << "\n";
     }
 
     for (const auto &fn : program.functions) {
@@ -486,14 +501,15 @@ void ensureParentDirectory(const std::string &path) {
 }
 
 int commandCompileLibrary(const std::string &input, const std::string &output,
-                          bool keep, const CLinkOptions &cOptions) {
+                          bool keep, const CLinkOptions &cOptions,
+                          bool runtimeSymbols) {
     std::string outputPath = resolveLibraryOutput(input, output);
     std::string libraryName = libraryNameFromOutput(outputPath);
     if (!isLibraryName(libraryName))
         throw std::runtime_error(
             "library output name '" + libraryName +
             "' is not a valid Paper identifier; it must match the <IMPORT> name");
-    if (isBuiltinLibraryName(libraryName))
+    if (isBuiltinLibraryName(libraryName) && !runtimeSymbols)
         throw std::runtime_error(
             "library name '" + libraryName +
             "' is reserved for a built-in library");
@@ -501,7 +517,7 @@ int commandCompileLibrary(const std::string &input, const std::string &output,
 
     // The library name doubles as the C wrapper prefix, so two libraries may
     // both wrap the same C symbol without colliding in the final link.
-    FrontendResult result = frontend(input, true, libraryName);
+    FrontendResult result = frontend(input, true, libraryName, runtimeSymbols);
 
     std::string directory = makeTempDir();
     std::string assembly = CodeGen(result.program, input, true).generate();
@@ -535,7 +551,8 @@ int commandCompileLibrary(const std::string &input, const std::string &output,
         std::string bridgeSourcePath = directory + "/paper_c_bridge.c";
         std::string bridgeObject = directory + "/paper_c_bridge.o";
         if (!writeFile(bridgeSourcePath,
-                       buildCBridge(*result.program, libraryName), error)) {
+                       buildCBridge(*result.program, libraryName, runtimeSymbols),
+                       error)) {
             std::cerr << "paper: " << error << "\n";
             removeDir(directory);
             return 1;
@@ -619,6 +636,8 @@ int main(int argc, char **argv) {
     std::string output;
     bool keep = false;
     bool library = false;
+    bool runtimeSymbols = false;
+    std::string runtimeObject;
     bool afterDash = false;
     std::vector<std::string> extra;
     CLinkOptions cOptions;
@@ -647,6 +666,18 @@ int main(int argc, char **argv) {
         }
         if (arg == "--library") {
             library = true;
+            continue;
+        }
+        if (arg == "--runtime-symbols") {
+            runtimeSymbols = true;
+            continue;
+        }
+        if (arg == "--runtime") {
+            if (i + 1 >= rest.size()) {
+                std::cerr << "paper: '--runtime' needs an object file\n";
+                return 1;
+            }
+            runtimeObject = rest[++i];
             continue;
         }
         if (arg == "--c-include") {
@@ -701,11 +732,22 @@ int main(int argc, char **argv) {
                 std::cerr << "paper: unexpected argument '" << extra.front() << "'\n";
                 return 1;
             }
-            return commandCompileLibrary(input, output, keep, cOptions);
+            return commandCompileLibrary(input, output, keep, cOptions,
+                                         runtimeSymbols);
         }
         if (library && command != "asm" && command != "check") {
             std::cerr << "paper: --library is only valid with 'paper compile', "
                          "'paper asm' or 'paper check'\n";
+            return 1;
+        }
+        if (runtimeSymbols && command != "compile" && command != "asm") {
+            std::cerr << "paper: --runtime-symbols is only valid with "
+                         "'paper compile --library' or 'paper asm --library'\n";
+            return 1;
+        }
+        if (!runtimeObject.empty() && command != "build" && command != "run") {
+            std::cerr << "paper: '--runtime' is only valid with 'paper build' "
+                         "or 'paper run'\n";
             return 1;
         }
         if (command == "build") {
@@ -713,13 +755,13 @@ int main(int argc, char **argv) {
                 std::cerr << "paper: unexpected argument '" << extra.front() << "'\n";
                 return 1;
             }
-            return commandBuild(input, output, keep, cOptions);
+            return commandBuild(input, output, keep, cOptions, runtimeObject);
         }
         if (command == "run") {
-            return commandRun(input, extra, cOptions);
+            return commandRun(input, extra, cOptions, runtimeObject);
         }
         if (command == "asm") {
-            return commandAsm(input, library);
+            return commandAsm(input, library, runtimeSymbols);
         }
         return commandCheck(input, library);
     } catch (const CompileError &error) {

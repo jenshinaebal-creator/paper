@@ -30,7 +30,7 @@ awk '/bool isBuiltinLibraryName/,/^}/' src/library.cpp |
     grep -o 'name == "[^"]*"' | sed 's/name == "//;s/"//'
 
 section "library metadata version and keys"
-grep -n 'paperlib 1' src/main.cpp src/library.cpp | head -3
+grep -n 'paperlib [12]' src/main.cpp src/library.cpp | head -3
 awk '/std::string libraryMetadata/,/^}/' src/main.cpp |
     grep -o 'out << "[a-z]*' | sed 's/out << "//' | sort -u
 

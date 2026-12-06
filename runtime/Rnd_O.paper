@@ -1,0 +1,74 @@
+<IMPORT>assembly<IMPORT>
+
+<C_IMPORT>stdio.h<C_IMPORT>
+<C_IMPORT>stdlib.h<C_IMPORT>
+<C_IMPORT>stdint.h<C_IMPORT>
+<C_IMPORT>time.h<C_IMPORT>
+<C_IMPORT>"paper_runtime_types.h"<C_IMPORT>
+<C_IMPORT>"rnd_state.h"<C_IMPORT>
+
+__C__function<int64> rnd_rt_numeric_tag(int64: tag) {
+    return tag == 1 || tag == 2 || tag == 3 || tag == 7;
+}
+
+__C__function<double> rnd_rt_bits_to_double(int64: bits) {
+    double value;
+    memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+__C__function<int64> rnd_rt_double_bits(double: value) {
+    int64_t bits = 0;
+    memcpy(&bits, &value, sizeof(bits));
+    return bits;
+}
+
+__C__function<int64> rnd_rt_next() {
+    unsigned long long value =
+        ((unsigned long long)(unsigned)random() << 31) ^
+        (unsigned long long)(unsigned)random();
+    return (int64_t)value;
+}
+
+__C__function<int64> rnd_rt_rnd(int64: tagMin, int64: payloadMin, int64: tagMax,
+                                int64: payloadMax, string*: buffer) {
+    static int seeded = 0;
+    if (!seeded) {
+        srandom((unsigned)time(0));
+        seeded = 1;
+    }
+    char *text = (char *)buffer;
+    if (!rnd_rt_numeric_tag(tagMin) || !rnd_rt_numeric_tag(tagMax))
+        main_rt_fail("rnd: bounds must be numbers");
+    if (tagMin == 3 || tagMax == 3) {
+        double low = tagMin == 3 ? rnd_rt_bits_to_double(payloadMin)
+                                 : (double)payloadMin;
+        double high = tagMax == 3 ? rnd_rt_bits_to_double(payloadMax)
+                                  : (double)payloadMax;
+        if (!(low <= high)) main_rt_fail("rnd: min must be <= max");
+        double unit = (double)(unsigned)random() / (double)RAND_MAX;
+        double value = low + (high - low) * unit;
+        if (text) snprintf(text, 64, "%g", value);
+        rnd_rt_last_tag = 3;
+        return rnd_rt_double_bits(value);
+    }
+    if (payloadMin > payloadMax) main_rt_fail("rnd: min must be <= max");
+    unsigned long long span =
+        (unsigned long long)payloadMax - (unsigned long long)payloadMin + 1;
+    unsigned long long offset =
+        span ? (unsigned long long)rnd_rt_next() % span
+             : (unsigned long long)rnd_rt_next();
+    long long value = (long long)((unsigned long long)payloadMin + offset);
+    if (text) snprintf(text, 64, "%lld", value);
+    rnd_rt_last_tag = 2;
+    return value;
+}
+
+// Runtime symbol: dynamic return comes back from the helper as payload in rax
+// plus the tag in rnd_rt_last_tag, then the shim swaps them into rax/rdx.
+function<void> rnd(int64: tagMin, int64: payloadMin, int64: tagMax,
+                   int64: payloadMax, string*: buffer) {
+    inline__asm__(call rnd_rt_rnd
+                  mov rdx, rax
+                  mov rax, qword ptr [rip+rnd_rt_last_tag]);
+};

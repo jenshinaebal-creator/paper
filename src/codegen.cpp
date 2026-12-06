@@ -242,7 +242,14 @@ void CodeGen::emitStmt(const StmtPtr &stmt) {
     switch (stmt->kind) {
         case Stmt::Kind::VarDecl: {
             auto decl = std::static_pointer_cast<VarDeclStmt>(stmt);
-            if (decl->declared->kind == TypeKind::Vector && !decl->init) {
+            if (decl->declared->kind == TypeKind::Bytes && !decl->init) {
+                // A bytes value is a heap handle, like a Vector: a declaration
+                // without an initializer starts empty but non-null so methods
+                // can grow the same buffer through parameters.
+                o("xor edi, edi");
+                emitRuntimeCall("paper_bytes_alloc");
+                emitStore(decl->declared, decl->sym->slot);
+            } else if (decl->declared->kind == TypeKind::Vector && !decl->init) {
                 // Vectors are heap handles; every declaration starts empty but
                 // non-null so methods can mutate in place through parameters.
                 o("mov edi, " +
@@ -393,6 +400,7 @@ void CodeGen::emitLoad(TypePtr type, int slot) {
         case TypeKind::Utf16:
         case TypeKind::Pointer:
         case TypeKind::File:
+        case TypeKind::Bytes:
         case TypeKind::Vector:
         case TypeKind::Struct:
             o("mov rax, qword ptr " + mem(slot));
@@ -431,6 +439,7 @@ void CodeGen::emitStore(TypePtr type, int slot) {
         case TypeKind::Utf16:
         case TypeKind::Pointer:
         case TypeKind::File:
+        case TypeKind::Bytes:
         case TypeKind::Vector:
         case TypeKind::Struct:
             o("mov qword ptr " + mem(slot) + ", rax");
@@ -469,6 +478,7 @@ void CodeGen::emitZero(TypePtr type, int slot) {
         case TypeKind::Utf16:
         case TypeKind::Pointer:
         case TypeKind::File:
+        case TypeKind::Bytes:
         case TypeKind::Vector:
         case TypeKind::Struct:
             o("mov qword ptr " + mem(slot) + ", 0");
@@ -491,9 +501,20 @@ void CodeGen::emitZero(TypePtr type, int slot) {
 void CodeGen::emitFieldDefaults(TypePtr type, int slot) {
     StructInfo *info = structInfo(type->structName);
     if (!info) return;
+    defaultStack_.push_back(type->structName);
     for (const auto &field : info->fields) {
         const std::string offset = std::to_string(field.offset);
         if (field.type->kind == TypeKind::Struct && !field.init) {
+            // A self-referential or cyclic field is a handle with no valid
+            // default object: leave it zero instead of recursing forever.
+            bool cyclic = false;
+            for (const std::string &active : defaultStack_) {
+                if (active == field.type->structName) {
+                    cyclic = true;
+                    break;
+                }
+            }
+            if (cyclic) continue;
             // Nested object: allocate it, park the handle in a scratch slot so
             // the recursion has a base, and store it into the outer object.
             int scratch = allocSlot(types::pointerTo(types::stringType()));
@@ -505,6 +526,23 @@ void CodeGen::emitFieldDefaults(TypePtr type, int slot) {
             emitFieldDefaults(field.type, scratch);
             continue;
         }
+        if (field.type->kind == TypeKind::Vector && !field.init) {
+            // Like a local Vector declaration: fields start as an empty but
+            // non-null vector so methods can grow it through the handle.
+            o("mov edi, " +
+              std::to_string(field.type->element->byteSize()));
+            emitRuntimeCall("paper_vec_create");
+            o("mov rcx, qword ptr " + mem(slot));
+            o("mov qword ptr [rcx+" + offset + "], rax");
+            continue;
+        }
+        if (field.type->kind == TypeKind::Bytes && !field.init) {
+            o("xor edi, edi");
+            emitRuntimeCall("paper_bytes_alloc");
+            o("mov rcx, qword ptr " + mem(slot));
+            o("mov qword ptr [rcx+" + offset + "], rax");
+            continue;
+        }
         if (!field.init) continue;
         emitExpr(field.init);
         o("mov rcx, qword ptr " + mem(slot));
@@ -514,6 +552,7 @@ void CodeGen::emitFieldDefaults(TypePtr type, int slot) {
         else
             emitStoreThrough(field.type, "rcx");
     }
+    defaultStack_.pop_back();
 }
 
 void CodeGen::emitLoadThrough(TypePtr type, const std::string &ptrReg) {
@@ -581,6 +620,28 @@ void CodeGen::emitStoreThrough(TypePtr type, const std::string &ptrReg) {
 }
 
 void CodeGen::emitIndexStore(const ExprPtr &target, const ExprPtr &value) {
+    TypePtr container = target->a->type;
+    if (container->kind == TypeKind::Bytes) {
+        emitExpr(target->a);
+        o("push rax");
+        stackWords_++;
+        emitExpr(target->b);
+        o("push rax");
+        stackWords_++;
+        emitExpr(value);
+        o("push rax");
+        stackWords_++;
+        o("mov rdi, qword ptr [rsp+16]");
+        o("mov rsi, qword ptr [rsp+8]");
+        emitRuntimeCall("paper_bytes_extend");
+        o("mov rcx, rax");
+        o("mov al, byte ptr [rsp]");
+        o("mov byte ptr [rcx], al");
+        o("add rsp, 24");
+        stackWords_ -= 3;
+        return;
+    }
+
     TypePtr vectorType = target->a->type;
     TypePtr element = vectorType->element;
     int valueWords = wordCount(element);
@@ -645,6 +706,48 @@ void CodeGen::emitVectorAppend(const ExprPtr &expr) {
     o("add rsp, " + std::to_string(valueBytes + 8));
     stackWords_ -= valueWords + 1;
     emitStoreThrough(element, "r10");
+}
+
+void CodeGen::emitStructIndexUpdate(const ExprPtr &expr) {
+    TypePtr element = expr->elementType;
+    TypePtr keyType = expr->auxFn->params[1].type;
+    TypePtr valueType = expr->fn->params[2].type;
+
+    int receiverSlot = allocSlot(int64Type());
+    int keySlot = allocSlot(keyType);
+    int tempSlot = allocSlot(element);
+    int valueSlot = allocSlot(valueType);
+    expr->var->slot = tempSlot;
+
+    emitExpr(expr->a);
+    o("mov qword ptr " + mem(receiverSlot) + ", rax");
+    emitExpr(expr->b);
+    emitStore(keyType, keySlot);
+
+    // Read once: the key lives in its slot, so a side-effecting key expression
+    // is evaluated exactly once for the whole read/modify/write.
+    o("mov rdi, qword ptr " + mem(receiverSlot));
+    o("mov rsi, qword ptr " + mem(keySlot));
+    emitRuntimeCall(expr->auxFn->asmName);
+    if (element->kind == TypeKind::Dynamic) {
+        o("mov qword ptr " + mem(tempSlot) + ", rax");
+        o("mov qword ptr " + mem(tempSlot + 8) + ", rdx");
+    } else {
+        o("mov qword ptr " + mem(tempSlot) + ", rax");
+    }
+
+    emitExpr(expr->args[0]);
+    emitStore(valueType, valueSlot);
+
+    o("mov rdi, qword ptr " + mem(receiverSlot));
+    o("mov rsi, qword ptr " + mem(keySlot));
+    if (valueType->kind == TypeKind::Dynamic) {
+        o("mov rdx, qword ptr " + mem(valueSlot));
+        o("mov rcx, qword ptr " + mem(valueSlot + 8));
+    } else {
+        o("mov rdx, qword ptr " + mem(valueSlot));
+    }
+    emitRuntimeCall(expr->fn->asmName);
 }
 
 void CodeGen::emitInlineAsm(const std::string &text) {
@@ -742,6 +845,17 @@ void CodeGen::emitExpr(const ExprPtr &expr) {
             emitCast(expr->a->type, expr->castType);
             break;
         case Expr::Kind::Index: {
+            TypePtr containerType = expr->a->type;
+            if (containerType->kind == TypeKind::Bytes) {
+                emitExpr(expr->a);
+                pushValue(containerType);
+                emitExpr(expr->b);
+                o("mov rsi, rax");
+                popScalar("rdi");
+                emitRuntimeCall("paper_bytes_at");
+                o("movsx rax, byte ptr [rax]");
+                break;
+            }
             TypePtr vectorType = expr->a->type;
             emitExpr(expr->a);
             pushValue(vectorType);
@@ -754,6 +868,9 @@ void CodeGen::emitExpr(const ExprPtr &expr) {
         }
         case Expr::Kind::VectorAppend:
             emitVectorAppend(expr);
+            break;
+        case Expr::Kind::StructIndexUpdate:
+            emitStructIndexUpdate(expr);
             break;
         case Expr::Kind::VectorLength: {
             emitExpr(expr->a);

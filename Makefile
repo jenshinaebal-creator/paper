@@ -18,4 +18,7 @@ clean:
 test: paper
 	./tests/run.sh
 
-.PHONY: clean test
+runtime: paper
+	./runtime/build.sh
+
+.PHONY: clean test runtime

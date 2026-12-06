@@ -293,6 +293,113 @@ else
     fail=$((fail + 1))
 fi
 
+# Feature library: exported compile-time constants, Vector<Struct> parameters,
+# bytes parameters/returns and self-referential struct fields through a .o.
+if PAPER_LIBDIR="$libdir" ./paper compile tests/libs/featurelib.paper --library \
+    >"$tmp/out" 2>"$tmp/err"; then
+    pass=$((pass + 1))
+else
+    echo "FAIL feature library compile"
+    sed 's/^/    /' "$tmp/err"
+    fail=$((fail + 1))
+fi
+
+if ! grep -a -q "paperlib 2" "$libdir/featurelib.o"; then
+    echo "FAIL feature library metadata: missing paperlib 2 header"
+    fail=$((fail + 1))
+else
+    pass=$((pass + 1))
+fi
+
+if ! grep -a -q "const FEATURE_LIMIT int64 3" "$libdir/featurelib.o"; then
+    echo "FAIL feature library metadata: missing exported constant"
+    fail=$((fail + 1))
+else
+    pass=$((pass + 1))
+fi
+
+if ! grep -a -q "method Node total int64 Vector<Node>" "$libdir/featurelib.o" &&
+   ! grep -a -q "fn node_total int64 Vector<Node>" "$libdir/featurelib.o"; then
+    echo "FAIL feature library metadata: missing Vector<Struct> signature"
+    fail=$((fail + 1))
+else
+    pass=$((pass + 1))
+fi
+
+if PAPER_LIBDIR="$libdir" PAPER_LIBPATH="$libdir" \
+    ./paper run tests/libs/feature_consumer.paper \
+    >"$tmp/out" 2>"$tmp/err" &&
+    diff -u tests/libs/feature_consumer.expect "$tmp/out" >"$tmp/diff"; then
+    pass=$((pass + 1))
+else
+    echo "FAIL feature library consumer"
+    sed 's/^/    /' "$tmp/diff" 2>/dev/null || sed 's/^/    /' "$tmp/err"
+    fail=$((fail + 1))
+fi
+
+# Paper-hosted runtime: build the four .paper runtime objects with the exact
+# `paper_*` symbol names, merge them, and run a representative slice of the
+# suite against the merged object instead of the embedded C++ runtime.
+runtime_dir="$tmp/runtime"
+mkdir -p "$runtime_dir"
+runtime_built=1
+for runtime_file in MainLib StdFileIO Rnd_O Vector; do
+    if ! PAPER_LIBDIR="$runtime_dir" ./paper compile "runtime/$runtime_file.paper" \
+        --library --runtime-symbols -o "$runtime_dir/$runtime_file.o" \
+        --c-include runtime >"$tmp/out" 2>"$tmp/err"; then
+        echo "FAIL Paper runtime build: $runtime_file"
+        sed 's/^/    /' "$tmp/err"
+        fail=$((fail + 1))
+        runtime_built=0
+        break
+    fi
+done
+
+if [[ $runtime_built -eq 1 ]]; then
+    if ld -r -o "$runtime_dir/paper_runtime.o" \
+        "$runtime_dir/MainLib.o" "$runtime_dir/StdFileIO.o" \
+        "$runtime_dir/Rnd_O.o" "$runtime_dir/Vector.o" >"$tmp/out" 2>"$tmp/err"; then
+        pass=$((pass + 1))
+    else
+        echo "FAIL Paper runtime merge"
+        sed 's/^/    /' "$tmp/err"
+        fail=$((fail + 1))
+        runtime_built=0
+    fi
+fi
+
+if [[ $runtime_built -eq 1 ]]; then
+    for name in hello dynamic_ops vector rnd fileio file_random bytes \
+                parse_numbers sys eprint constants recursive_struct map \
+                vector_struct; do
+        source="tests/cases/$name.paper"
+        expect="tests/cases/$name.expect"
+        experr="tests/cases/$name.experr"
+        ./paper run "$source" --runtime "$runtime_dir/paper_runtime.o" \
+            >"$tmp/out" 2>"$tmp/err"
+        status=$?
+        if [[ $status -ne 0 ]]; then
+            echo "FAIL Paper runtime/$name: exit $status"
+            sed 's/^/    /' "$tmp/err"
+            fail=$((fail + 1))
+            continue
+        fi
+        if [[ -f "$expect" ]] && ! diff -u "$expect" "$tmp/out" >"$tmp/diff"; then
+            echo "FAIL Paper runtime/$name: stdout mismatch"
+            sed 's/^/    /' "$tmp/diff"
+            fail=$((fail + 1))
+            continue
+        fi
+        if [[ -f "$experr" ]] && ! grep -qF "$(cat "$experr")" "$tmp/err"; then
+            echo "FAIL Paper runtime/$name: stderr mismatch"
+            sed 's/^/    /' "$tmp/err"
+            fail=$((fail + 1))
+            continue
+        fi
+        pass=$((pass + 1))
+    done
+fi
+
 if ./paper build tests/cases/hello.paper -o "$tmp/hello" >"$tmp/out" 2>"$tmp/err"; then
     output=$("$tmp/hello")
     if [[ "$output" == "hello, paper" ]]; then

@@ -211,7 +211,7 @@ readelf -p .paper_exports cmathlib.o
 ```
 
 ```text
-paperlib 1
+paperlib 2
 name cmathlib
 fn cmath_sqrt double double
 fn cmath_abs double double

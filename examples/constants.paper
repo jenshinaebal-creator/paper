@@ -1,0 +1,26 @@
+<IMPORT>MainLib<IMPORT>
+
+const int64 TOKEN_IDENT = 1;
+const int64 TOKEN_NUMBER = 2;
+const int64 TOKEN_STRING = 3;
+const int64 TOKEN_LAST = TOKEN_STRING + 10;
+const char OP_ADD = '+';
+const double VERSION = 2.5;
+const string BANNER = "paper";
+
+function<string> token_name(int64: kind) {
+    if (kind == TOKEN_IDENT) { return "ident"; }
+    if (kind == TOKEN_NUMBER) { return "number"; }
+    if (kind == TOKEN_STRING) { return "string"; }
+    return "other";
+}
+
+function<int> main() {
+    print(token_name(TOKEN_IDENT));
+    print(token_name(TOKEN_LAST));
+    print(TOKEN_LAST);
+    print(OP_ADD);
+    print(VERSION);
+    print(BANNER + " 2.5");
+    return 0;
+}

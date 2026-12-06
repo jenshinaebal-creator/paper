@@ -1,0 +1,65 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Vector<IMPORT>
+
+class IntMap {
+public Vector<string> keys;
+public Vector<int> values;
+
+public function<int> at(string: key) {
+    int i = 0;
+    while (i < keys.length()) {
+        if (keys[i] == key) { return values[i]; }
+        i += 1;
+    }
+    return -1;
+}
+
+public function<void> set(string: key, int: value) {
+    int i = 0;
+    while (i < keys.length()) {
+        if (keys[i] == key) {
+            values[i] = value;
+            return;
+        }
+        i += 1;
+    }
+    keys.append(key);
+    values.append(value);
+}
+}
+
+struct Node {
+    int value;
+    Node next;
+}
+
+function<int> list_total(Node: head) {
+    int total = 0;
+    Node current = head;
+    while (current.value != -1) {
+        total += current.value;
+        current = current.next;
+    }
+    return total;
+}
+
+function<int> main() {
+    IntMap scores;
+    scores["alice"] = 10;
+    scores["bob"] = 20;
+    scores["alice"] += 5;
+    print(scores["alice"]);
+    print(scores["bob"]);
+    print(scores["missing"]);
+
+    Node first;
+    Node second;
+    Node tail;
+    first.value = 1;
+    second.value = 2;
+    tail.value = -1; // sentinel
+    first.next = second;
+    second.next = tail;
+    print(list_total(first));
+    return 0;
+}

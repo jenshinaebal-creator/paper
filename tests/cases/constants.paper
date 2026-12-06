@@ -1,0 +1,27 @@
+<IMPORT>MainLib<IMPORT>
+
+const int64 LIMIT = 10;
+const int32 SMALL = 7;
+const bool FLAG = true;
+const char LETTER = 'Q';
+const double HALF = 0.5;
+const string GREETING = "hi";
+const int64 BASE = 0x10;
+const int64 MASKED = BASE * 2 + 1;
+const string JOINED = GREETING + " there";
+
+function<int> main() {
+    int i = 0;
+    while (i < LIMIT) {
+        i += 1;
+    }
+    print(i);
+    print(SMALL);
+    print(FLAG);
+    print(LETTER);
+    print(HALF);
+    print(GREETING);
+    print(MASKED);
+    print(JOINED);
+    return 0;
+}

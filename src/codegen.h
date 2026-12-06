@@ -40,6 +40,7 @@ private:
     std::string epilogue_;
     std::vector<std::string> breakLabels_;
     std::vector<std::string> continueLabels_;
+    std::vector<std::string> defaultStack_;
 
     void emitFunction(const std::shared_ptr<FunctionInfo> &fn);
     void emitMainWrapper(FunctionInfo *mainFn);
@@ -69,6 +70,7 @@ private:
     StructInfo *structInfo(const std::string &name) const;
     void emitIndexStore(const ExprPtr &target, const ExprPtr &value);
     void emitVectorAppend(const ExprPtr &expr);
+    void emitStructIndexUpdate(const ExprPtr &expr);
     void emitInlineAsm(const std::string &text);
 
     void pushValue(TypePtr type);

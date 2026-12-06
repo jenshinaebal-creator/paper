@@ -40,7 +40,8 @@ struct Expr {
         Index,
         VectorAppend,
         VectorLength,
-        Member
+        Member,
+        StructIndexUpdate
     };
 
     Kind kind;
@@ -65,6 +66,11 @@ struct Expr {
     TypePtr castType;
     std::shared_ptr<VarSym> var;
     FunctionInfo *fn = nullptr;
+    // StructIndexUpdate only: the `at` reader (fn is the `set` writer), the
+    // element type, and the hidden temp that stages the key's value.
+    FunctionInfo *auxFn = nullptr;
+    TypePtr elementType;
+    bool preResolved = false; // hidden temp already carries its type and symbol
     ExprPtr receiver; // method-call receiver (Call only)
     int fieldOffset = 0; // Member only, filled in by sema
 
@@ -164,10 +170,22 @@ struct CLibDecl {
     int col = 0;
 };
 
+// A top-level compile-time constant. It has no storage: sema records the value
+// and inlines a typed literal at each use.
+struct ConstDecl {
+    TypePtr type;
+    std::string name;
+    ExprPtr init;
+    std::string valueText; // canonical metadata form, filled in by sema
+    int line = 0;
+    int col = 0;
+};
+
 struct Program {
     std::vector<ImportDecl> imports;
     std::vector<CImportDecl> cImports;
     std::vector<CLibDecl> cLibs;
+    std::vector<std::shared_ptr<ConstDecl>> consts;
     std::vector<std::shared_ptr<StructInfo>> structs;
     std::vector<std::shared_ptr<FunctionInfo>> functions;
 };

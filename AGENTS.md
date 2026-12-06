@@ -10,33 +10,52 @@ Implemented in this repository:
 * C++17 compiler in `src/` (`./paper` after `make`).
 * Pipeline: lexer -> recursive-descent parser -> scoped type checker -> x86-64
   assembly (GNU `as`, Intel syntax, System V ABI) -> `g++` assemble/link.
-* Runtime (MainLib, StdFileIO, Rnd_O, Vector) embedded as C++ source and
+* Runtime (MainLib, StdFileIO, Rnd_O, Sys, Vector) embedded as C++ source and
   compiled as an object into every executable; library objects leave runtime
   symbols undefined until a consumer links them.
 * Entry points: explicit `function<void|int> main(...)`; no top-level
   executable statements. `main` can take `argc` and a `Vector<string>` or raw
   `string*` `argv`.
 * Types: `int8 int16 int32 int64 int bool char float double string wstring
-  strutf16 dynamic file`, `Vector<T>`, plus opaque `T*` buffer pointers.
+  strutf16 dynamic file bytes`, `Vector<T>`, plus opaque `T*` buffer pointers.
+  `bytes` is a growable binary-safe heap buffer with an explicit length.
 * Control flow: `if`/`else`, `while`, `break`, `continue`, `return`, blocks.
+* Top-level compile-time constants: `const int64 NAME = 1;` (also `int32`,
+  `bool`, `char`, `double`, `string`), evaluated by sema and inlined at use.
 * Expressions: arithmetic, comparisons, short-circuit logic, bitwise, shifts,
   compound assignment, explicit `TYPE: expr` casts, `Vector` indexing, method
-  calls on file handles and vectors.
-* MainLib: `print`, `input`, `getch`, `alloc`, `strlen`.
-* StdFileIO: `file` handles, `file.open`, `handle.open`, `handle.append`,
-  `handle.write`, `handle.read`.
+  calls on file/bytes handles and vectors, and map bracket sugar for structs
+  that define `at`/`set`.
+* MainLib: `print`, `eprint`, `input`, `getch`, `alloc`, `strlen`,
+  `parse_int`, `parse_float`, `bytes_alloc`, `bytes_from_string` and the bytes
+  methods.
+* StdFileIO: `file` handles, `file.open`, `file.size`, `handle.open`,
+  `handle.append`, `handle.write`, `handle.read`, `handle.read_at`,
+  `handle.write_bytes`, `handle.append_bytes`.
 * Rnd_O: `rnd(min, max, buffer)`.
-* Vector: `Vector<T>` with `append`, `length`, and auto-growing indexing.
+* Sys: `sys.run`, `sys.run_capture`, `sys.env`.
+* Vector: `Vector<T>` with `append`, `length`, and auto-growing indexing;
+  `T` may be any scalar-sized type including structs/classes (handles).
 * Libraries: `paper compile file.paper --library` emits a relocatable `.o`
   with exported function symbols and embedded `.paper_exports` metadata;
   `<IMPORT>Name<IMPORT>` resolves `Name.o` and links it into the consumer.
+  Metadata version 2 also exports compile-time constants.
 * Bundled libraries: `math/` holds the pure-Paper `math` library;
   `PaperWindow/` holds the X11 window library; `StringMath/` holds the
   byte-oriented `StringMath` class library; `./install.sh` installs
   `/bin/paper` and compiles every bundled library into `/lib/paper`.
+* Paper-hosted runtime: `runtime/` contains `MainLib.paper`, `StdFileIO.paper`,
+  `Rnd_O.paper` and `Vector.paper` implementing the runtime symbols with C
+  interop (`--runtime-symbols`, merged into `runtime/paper_runtime.o` by
+  `runtime/build.sh`). `paper build/run --runtime <object>` links it instead
+  of the embedded C++ runtime. The C++ runtime stays the default.
 * Structs and classes: `struct Name { ... }` / `class Name { ... }` with
   `public`/`private` fields and methods, `this`, field defaults, `.` member
-  access and heap-handle semantics.
+  access and heap-handle semantics. Struct-typed fields are handles, so
+  self-referential and cyclic layouts are allowed; a cyclic field defaults to 0.
+* Map bracket sugar: a struct/class that defines `function<T> at(string key)`
+  and `function<void> set(string key, T value)` supports `m["k"]` and
+  `m["k"] = v`; `m[k] += x` stages the key once.
 * Inline assembly: `<IMPORT>assembly<IMPORT>` enables the
   `inline__asm__(raw text);` statement, emitted verbatim in the function body.
 * C interoperability: `<C_IMPORT>header<C_IMPORT>`, `<C_LIB>name<C_LIB>`,
@@ -56,10 +75,11 @@ Implemented in this repository:
 * `//` line comments and `/* ... */` block comments.
 * Imports: built-ins are `<IMPORT>MainLib<IMPORT>`,
   `<IMPORT>StdFileIO<IMPORT>`, `<IMPORT>Rnd_O<IMPORT>`,
-  `<IMPORT>Vector<IMPORT>`, `<IMPORT>assembly<IMPORT>`. Any other
-  `<IMPORT>Name<IMPORT>` resolves a compiled Paper library `Name.o` and imports
-  its exported functions. An import makes its functions/types visible; using
-  them without it is an error. Imports may appear anywhere at top level.
+  `<IMPORT>Sys<IMPORT>`, `<IMPORT>Vector<IMPORT>`, `<IMPORT>assembly<IMPORT>`.
+  Any other `<IMPORT>Name<IMPORT>` resolves a compiled Paper library `Name.o`
+  and imports its exported functions. An import makes its functions/types
+  visible; using them without it is an error. Imports may appear anywhere at
+  top level.
 * Inline assembly syntax: `inline__asm__(mov eax, 1);` — raw text between
   balanced parentheses, emitted into the current function. Requires the
   lowercase `assembly` import; body may span lines and contain semicolons.
@@ -73,7 +93,8 @@ Implemented in this repository:
   `function<void|int> main()` and parameter forms `main(int argc)`,
   `main(int argc, Vector<string> argv)` and `main(int argc, string* argv)` are
   supported. Libraries are compiled in library mode and must not define `main`.
-  There are no global variables.
+  There are no global variables; top-level `const` declarations are
+  compile-time values, not storage.
 * Blocks create scopes; inner redeclaration of a name is allowed (shadowing),
   same-scope redeclaration is an error.
 
@@ -125,6 +146,39 @@ Vector<int> numbers;
   initializer. Assigning a vector copies the handle (shared storage).
 * `void` variables are rejected.
 
+### Compile-time constants
+
+```paper
+const int64 MAX_TOKENS = 4096;
+const int32 OPCODE_ADD = 0x10;
+const bool DEBUG = false;
+const char SEPARATOR = ',';
+const double SCALE = 0.5;
+const string PREFIX = "paper:";
+const int64 DOUBLE_MAX = MAX_TOKENS * 2;
+
+function<int> main() {
+    print(DOUBLE_MAX);   // inlined as 8192; no global storage
+    return 0;
+};
+```
+
+* `const TYPE NAME = <constant expression>;` is a top-level declaration and
+  may appear before or between functions. Types: integers, `bool`, `char`,
+  `double`, `string`.
+* Initializers must be literals or constant expressions: unary `- + ! ~`,
+  arithmetic/bitwise/comparison/logical operators, string `+`, explicit casts,
+  and earlier constants in declaration order. No calls, methods or indexing.
+* Constants have no storage. Sema records the value and emits a typed literal at
+  each use, so they cost nothing at runtime.
+* Duplicate constant names, collisions with functions, non-constant
+  initializers, out-of-range values and assignment to a constant are compile
+  errors. A local variable may shadow a constant.
+* Libraries export constants in `paperlib 2` metadata as `const <name>
+  <type> <value>` lines (decimal for integer/bool/char, `0x` + 16 hex digits
+  for double, hex bytes for string, `-` for the empty string). Consumers inline
+  imported constants just like local ones.
+
 ### Types
 
 * `int64`, `int32`, `int16`, `int8`: signed two's complement.
@@ -142,11 +196,18 @@ Vector<int> numbers;
 * `T*`: opaque buffer pointer; no dereference/indexing/arithmetic. `string`
   converts implicitly to pointer parameter types for buffer APIs.
 * `file`: opaque 8-byte handle to a file path; requires `StdFileIO`. Handles
-  support `append`/`write`/`read` methods; a zero handle is not open and using
-  it is a runtime error.
+  support `append`/`write`/`read`/`size`/`read_at`/`write_bytes`/`append_bytes`
+  methods; a zero handle is not open and using it is a runtime error.
+* `bytes`: opaque 8-byte handle to a growable, binary-safe heap buffer with an
+  explicit byte length; requires `MainLib`. Bytes preserve embedded NULs, reads
+  are bounds-checked, writes grow and zero-fill the gap. `b[i]` reads/writes
+  one `char`; methods are `length`, `append_char`, `append_string`,
+  `append_bytes`, `append_int(value, base)`, `to_string`, `equals(string)`.
+  `bytes` values do not convert to `dynamic`.
 * `Vector<T>`: 8-byte handle to a heap vector; requires `Vector`. `T` may be any
   scalar type (integers, bool, char, floats, strings, `dynamic`, `file`,
-  pointers, nested vectors). Element sizes are 1..16 bytes.
+  pointers, bytes, nested vectors, and struct/class handles). Element sizes are
+  1..16 bytes.
 * `Name` where `Name` is a declared `struct` or `class`: an 8-byte **handle** to
   a heap object, exactly like `Vector` and `file`. `Name*` is the same address.
 * `void` is a function return type only.
@@ -196,10 +257,22 @@ public function<int64> bump() {
   already the address).
 * Declaring a local without an initializer allocates `structSize` zeroed bytes
   and then evaluates each field's declared default in declaration order. Nested
-  struct fields are allocated recursively.
+  struct fields are allocated recursively unless the field name already appears
+  in the allocation chain (self/cyclic fields stay 0). Vector and bytes fields
+  with no initializer start as empty non-null handles.
 * Field access uses `.`; `value.field` and `handle.field` (where `handle` is
   `Type*`) both load through the object address. `expr.field` is a valid
   assignment target, including compound assignment (`m.x += 1`).
+* Self-referential and cyclic fields are values of the handle type, so
+  `struct Node { int value; Node next; }` is legal; a field that would recurse
+  forever defaults to 0. `p.next.x` and `p.next = q` work, and
+  `Struct`/`Struct*` conversions remain bit-identical.
+* Map bracket sugar: when a struct/class defines `function<T> at(string key)`
+  and `function<void> set(string key, T value)`, `m["k"]` lowers to
+  `m.at("k")` and `m["k"] = v` to `m.set("k", v)`. `m[k] += x` resolves both
+  methods, stages the key and the `at` result once, then calls `set` with the
+  computed value. The key parameter must be `string`; `at` and `set` must use
+  the same key type. Other index receivers stay Vector/bytes only.
 * `this` is an ordinary hidden first parameter of type `Type*`. Callers pass the
   receiver as argument 1, so register allocation, stack arguments and metadata
   need no special cases. Inside a method, `this.field` and a bare `field` both
@@ -214,14 +287,17 @@ public function<int64> bump() {
   struct that collides with a consumer declaration is an error. Field defaults
   and private-method visibility are not exported: an imported declaration starts
   zeroed and every imported method is callable.
-* Limits: no constructors with parameters, no inheritance, no static methods, no
-  generics over structs, no struct literals, and structs/classes cannot appear
-  in `dynamic`, `Vector<T>`, or C signatures. A struct/class may not contain
-  itself by value (cycle detection in `layoutStruct`).
-* Tests: `tests/cases/structs.paper`, `tests/cases/classes.paper`; errors cover
-  private field, private method, unknown field and unknown type.
+* Limits: no constructors with parameters, no inheritance, no static methods,
+  no struct literals, and structs/classes cannot appear in `dynamic` or C
+  signatures. They can be `Vector<T>` elements. Self-referential and cyclic
+  fields are allowed because a struct field is a handle.
+* Tests: `tests/cases/structs.paper`, `tests/cases/classes.paper`,
+  `tests/cases/recursive_struct.paper`, `tests/cases/map.paper` and
+  `tests/cases/vector_struct.paper`; errors cover private field, private
+  method, unknown field, unknown type and a non-map index target.
   `tests/libs/structlib.paper` + `tests/libs/struct_consumer.paper` cover the
-  exported layout/method path through a real `.o`.
+  exported layout/method path through a real `.o`; `tests/libs/featurelib.paper`
+  adds constants, `Vector<Struct>` and bytes signatures.
 
 ### Literals
 
@@ -257,15 +333,25 @@ Semantics:
 * `Vector<T>` indexing: `values[i]` reads/writes one element; the index must be
   an integer. Reads out of range abort; writes out of range grow the vector and
   zero-fill the gap. `values.append(x)` appends (argument converts to `T`);
-  `values.length()` returns `int64`. `Vector`/`file` values don't convert to
-  `dynamic`.
+  `values.length()` returns `int64`. `Vector`/`file`/`bytes` values don't
+  convert to `dynamic`.
+* `bytes` indexing: `b[i]` reads/writes one `char`; reads out of range abort;
+  writes out of range grow the buffer and zero-fill the gap. Bytes methods are
+  `length`, `append_char`, `append_string`, `append_bytes`, `append_int`,
+  `to_string`, `equals`.
+* Map bracket sugar: `m["k"]` is `m.at("k")` and `m["k"] = v` is
+  `m.set("k", v)` when `m` is a struct/class with those methods. Compound
+  assignment stages the key and the `at` result once.
 * Method calls: `handle.append(x)`, `handle.write(x)`, `handle.read(buffer)`,
-  `handle.open(name)` on `file`; `values.append(x)`, `values.length()` on
-  `Vector<T>`. `file.open(name)` is a static constructor; `handle.open(name)`
-  replaces the handle in place.
+  `handle.open(name)`, `handle.size()` on `file`; `data.length()`,
+  `data.append_char(c)`, `data.append_string(s)`, `data.append_bytes(b)`,
+  `data.append_int(v, base)`, `data.to_string()`, `data.equals(s)` on `bytes`;
+  `values.append(x)`, `values.length()` on `Vector<T>`. `file.open(name)` is a
+  static constructor; `handle.open(name)` replaces the handle in place.
+  `file.size(handle)` is also accepted as a static-style call.
 * Compound assignment computes in the promoted type and truncates back to the
   variable's type (e.g. `int8 x; x += 1;` wraps). Compound assignment to a
-  `Vector` element is rejected.
+  `Vector` or `bytes` element is rejected (struct map sugar is the exception).
 * There is no `++`/`--`, ternary, `for`, `do`, `switch`, or overloading.
 
 ### Casts and conversions
@@ -277,7 +363,7 @@ casts the entire returned expression.
 Implicit (assignment, arguments, initializers, returns):
 
 * any non-pointer value -> `dynamic`; `dynamic -> bool` (truthiness) is also
-  implicit (`file` and `Vector<T>` handles are rejected);
+  implicit (`file`, `bytes` and `Vector<T>` handles are rejected);
 * integer widening, bool/char -> integer, integer -> float/double, `float ->
   double`;
 * integer literals into narrower integer types when the value fits; float
@@ -333,10 +419,15 @@ Conditions must be `bool`; use an explicit cast if the value is numeric, e.g.
 | Function | Signature | Semantics |
 |---|---|---|
 | `print` | `dynamic -> dynamic` | Prints value + newline (UTF-8 output for all string kinds), returns the value. |
+| `eprint` | `dynamic -> dynamic` | Writes value + newline to **stderr** and returns the value; diagnostics never pollute stdout. |
 | `input` | `void input(string* buffer)` | Reads a line, strips CR/LF. **Buffer must be ≥4096 bytes** (use `alloc(4096)`); longer lines leave the rest for the next read; EOF yields an empty string. |
 | `getch` | `void getch(char* buffer)` | Reads one byte; raw mode on a TTY (terminal restored afterwards); EOF stores 0. |
 | `alloc` | `string alloc(int64 bytes)` | Zeroed allocation of 1..67108864 bytes; aborts on bad size/OOM. |
 | `strlen` | `int64 strlen(string text)` | Byte length. |
+| `parse_int` | `int64 parse_int(string text, int64 base)` | Parses an optional sign, `_` separators, decimal digits, `0x` hex and `0b` binary. `base` is 0 (auto) or 2..36; prefixes must match an explicit base. Malformed input or overflow prints `paper runtime error: parse_int: ...` and exits 1. |
+| `parse_float` | `double parse_float(string text)` | Parses digits, fraction and exponent with `strtod`; `_` separators are ignored. Malformed/out-of-range input prints `paper runtime error: parse_float: ...` and exits 1. |
+| `bytes_alloc` | `bytes bytes_alloc(int64 n)` | Allocates `n` zeroed bytes (0..67108864). |
+| `bytes_from_string` | `bytes bytes_from_string(string s)` | Copies the string bytes into a new buffer (embedded NULs cannot appear in a Paper string literal). |
 
 `string` values convert implicitly to the pointer buffer parameters, e.g.:
 
@@ -365,13 +456,65 @@ int64 count = log.read(buffer);
 | `append` | `file handle.append(dynamic text)` | Opens for append, writes the value in printable form (no newline), returns the handle. |
 | `write` | `file handle.write(dynamic text)` | Truncates, writes the value in printable form (no newline), returns the handle. |
 | `read` | `int64 handle.read(dynamic* buffer)` | Reads up to 4095 bytes from the file start, NUL-terminates, returns the byte count. **Buffer must be ≥4096 bytes.** |
+| `size` | `int64 handle.size()` / `int64 file.size(file handle)` | Current file size in bytes. |
+| `read_at` | `bytes handle.read_at(int64 offset, int64 length)` | Binary-safe window read: seeks to `offset` and returns exactly the bytes read (empty past EOF). Embedded NULs are preserved. Offset must be ≥0; length 0..67108864. |
+| `write_bytes` | `file handle.write_bytes(bytes data)` | Truncates the file, writes the raw bytes, returns the handle. |
+| `append_bytes` | `file handle.append_bytes(bytes data)` | Appends the raw bytes, returns the handle. |
 
 * `file` is an 8-byte path handle; a zero handle is not open (runtime error).
-* `append`/`write`/`read` are methods; `file.open` is the static constructor.
-  `handle.open(name)` replaces a handle in place (shorthand for
-  `handle = file.open(name)`). `file.open(...).write(...)` chains.
+* `append`/`write`/`read`/`size`/`read_at`/`write_bytes`/`append_bytes` are
+  methods; `file.open` is the static constructor. `file.size(handle)` is also
+  accepted as a static-style call. `handle.open(name)` replaces a handle in
+  place (shorthand for `handle = file.open(name)`). `file.open(...).write(...)`
+  chains.
 * Handles can be parameters/returns; assignment copies the handle (same path).
-* Files and vectors cannot be converted to `dynamic`.
+* Files, bytes and vectors cannot be converted to `dynamic`.
+* Random access uses `fseek`/`fread`/`fwrite` on the path stored in the handle;
+  `read`, `write` and `append` keep their original text semantics.
+
+### Sys (process and environment)
+
+`<IMPORT>Sys<IMPORT>` exposes three process helpers:
+
+| Function | Signature | Semantics |
+|---|---|---|
+| `sys.run` | `int64 sys.run(string command)` | Runs the command through `/bin/sh`, returns the shell exit code (`128 + signal` when signaled, `-1` if the shell could not start). |
+| `sys.run_capture` | `int64 sys.run_capture(string command, bytes output)` | Runs the command with combined stdout+stderr captured into `output` (replacing its contents), returns the exit code. |
+| `sys.env` | `string sys.env(string name)` | Returns the environment value, or `""` when unset. |
+
+These are the primitives a Paper-hosted compiler uses for `as`, `g++`, `ld -r`
+and `PAPER_LIBDIR`/`PAPER_LIBPATH`.
+
+### Bytes
+
+```paper
+<IMPORT>MainLib<IMPORT>
+
+bytes data = bytes_from_string("bin");
+data.append_char('\0');
+data.append_string("tail");
+data[0] = 'B';
+print(data.length());       // 8
+print(data[0]);             // 'B'
+print(int: data[1]);        // 'i'
+bytes copy = bytes_alloc(4);
+copy.append_bytes(data);
+print(copy.equals("Bin"));  // false (embedded NUL is part of the bytes)
+```
+
+* `bytes` is an 8-byte handle to a growable, binary-safe buffer with an
+  explicit length. Embedded NULs are data, not terminators.
+* `b[i]` reads/writes one `char`. Reads past the end abort with
+  `paper runtime error: bytes: index out of range`; writes past the end grow
+  the buffer and zero-fill the gap, exactly like `Vector`.
+* Methods: `length`, `append_char(char)`, `append_string(string)`,
+  `append_bytes(bytes)` (self-append is safe), `append_int(value, base)` with
+  base 10 (signed decimal) or 16 (lowercase two's-complement hex; other bases
+  abort), `to_string()` (fresh NUL-terminated copy) and `equals(string)`.
+* The buffer grows by doubling with a 64 MiB allocation cap. `bytes` values
+  share storage through assignment and parameters like `Vector`/`file`.
+* Tests: `tests/cases/bytes.paper`; `tests/libs/featurelib.paper` takes and
+  returns `bytes` through a `.o`.
 
 ### Rnd_O (random numbers)
 
@@ -394,12 +537,18 @@ print(values.length());  // 3
 ```
 
 * `Vector<T> values;` creates an empty heap vector; `T` is any scalar-sized type
-  (1..16 bytes), including nested `Vector<...>`.
+  (1..16 bytes), including nested `Vector<...>`, `bytes`, pointers and
+  struct/class handles (`Vector<Node>` stores 8-byte handles; the objects are
+  shared, not copied).
 * Reference handle: assignment and argument passing share storage. The header
   object is stable, so appending through a parameter updates the caller too.
 * `values[index]` reads/writes an element; index must be an integer. Reads out
   of range abort; writes grow and zero-fill the gap.
 * `append` converts its argument to `T`; `length()` returns `int64`.
+* `Vector<Struct>` is fully supported and exported in library metadata as
+  `Vector<Name>`. Append, index read/write, `length`, nested vectors, function
+  parameters and library boundaries are covered by `vector_struct.paper` and
+  `featurelib.paper`.
 * No GC: each declaration without an initializer allocates a vector; growth
   reallocates, capped by the 64 MiB allocation limit. Element access is
   bounds-checked by the runtime.
@@ -414,8 +563,8 @@ PAPER_LIBDIR=/tmp/libs ./paper compile code.paper --library
 
 * Library mode: parse/sema as usual, but the entry-point check is replaced by a
   hard rejection of `main`; zero exported functions is allowed. Top-level code
-  is still rejected. The five built-in names are reserved and always take
-  precedence over `.o` lookup.
+  is still rejected. The six built-in names (MainLib, StdFileIO, Rnd_O, Sys,
+  Vector, assembly) are reserved and always take precedence over `.o` lookup.
 * All non-builtin user functions are exported. Codegen with
   `exportFunctions=true` emits `.globl paper_fn_<name>` for each; imported and
   runtime builtins are not re-emitted.
@@ -433,30 +582,37 @@ PAPER_LIBDIR=/tmp/libs ./paper compile code.paper --library
   until the consumer link.
 * Metadata section `.paper_exports` is non-alloc PROGBITS. Text format:
   ```
-  paperlib 1
+  paperlib 2
   name <LibraryName>
   import <ImportedName>
+  const <name> <type> <value>
   fn <name> <return-type> [<param-type>[,<param-type>...]]
   struct <Name> <struct|class> <size> <field>:<type>:<offset>[:private][,<field>...]
   method <Struct> <name> <return-type> [<p1>,<p2>,...]
   clib <name>
   ```
+  Version 2 adds `const`; the reader accepts `paperlib 1` (constants rejected)
+  and `paperlib 2`. Constant values are canonical text: decimal for
+  bool/char/integers, `0x` + 16 hex digits for double, hex bytes for string and
+  `-` for the empty string. `const` entries are inlined by the consumer; they
+  have no symbol in the object.
   Type names are `types::nameOf` spellings (`int64`, `Vector<int64>`, `string*`,
-  `dynamic`, ...); `types::parseTypeName` parses them back. `struct` records
-  the final layout in `Program::structs` order, including each field's privacy;
-  `method` omits the hidden `this` parameter. `LibraryInfo` keeps struct field
-  types and method signatures as type-name strings, then resolves them in a
-  post-pass after the section is read, so a struct field may name another struct
-  in the same object regardless of order. Unknown keys, duplicate struct or
-  method names, bad sizes and out-of-bounds offsets are hard errors. Imported
-  structs are installed into `structs_` before `registerStructs` (marked
-  `StructInfo::isImported`, so layout/re-export are skipped) and are appended to
-  `Program::structs` for codegen; imported methods become `isBuiltin` entries in
-  `Program::functions` so their `FunctionInfo` outlives sema, are linked into the
-  owner's `StructInfo::methods`, and are never added to the global function
-  table or emitted. `clib` records a `<C_LIB>` the consumer must add to its link
-  line; unknown entry keys are a hard error, so older readers reject newer
-  objects.
+  `dynamic`, `bytes`, `Vector<Node>`, ...); `types::parseTypeName` parses them
+  back. `struct` records the final layout in `Program::structs` order,
+  including each field's privacy; `method` omits the hidden `this` parameter.
+  `LibraryInfo` keeps struct field types, method signatures and constant values
+  as type-name strings, then resolves them in a post-pass after the section is
+  read, so a struct field may name another struct in the same object regardless
+  of order. Unknown keys, duplicate struct/method/constant names, bad sizes and
+  out-of-bounds offsets are hard errors. Imported structs are installed into
+  `structs_` before `registerStructs` (marked `StructInfo::isImported`, so
+  layout/re-export are skipped) and are appended to `Program::structs` for
+  codegen; imported methods become `isBuiltin` entries in `Program::functions`
+  so their `FunctionInfo` outlives sema, are linked into the owner's
+  `StructInfo::methods`, and are never added to the global function table or
+  emitted. Imported constants are decoded into the sema constant map and inlined.
+  `clib` records a `<C_LIB>` the consumer must add to its link line; unknown
+  entry keys are a hard error, so older readers reject newer objects.
 * `src/library.cpp` contains a bounds-checked ELF64 little-endian section
   reader (no external `nm`/`objcopy` dependency), metadata parser, and
   `LibraryResolver`. It searches `PAPER_LIBDIR` (default `/lib/paper`), the
@@ -474,11 +630,13 @@ PAPER_LIBDIR=/tmp/libs ./paper compile code.paper --library
 * `paper check file --library` and `paper asm file --library` also use library
   mode; asm includes the metadata section.
 * Tests: `tests/libs/` plus a special block in `tests/run.sh` covering direct
-  imports, metadata for strings/doubles/dynamic/Vector, struct layouts and
-  methods (`structlib.o` grep + `struct_consumer`), transitive dependencies,
-  library check, `main` rejection and missing-library diagnostics. Tests set
-  `PAPER_LIBDIR`/`PAPER_LIBPATH` to the temporary library directory so they do
-  not write to `/lib/paper`.
+  imports, metadata for strings/doubles/dynamic/Vector/bytes, exported
+  constants and `Vector<Node>`, struct layouts and methods (`structlib.o` grep +
+  `struct_consumer`), transitive dependencies, library check, `main` rejection
+  and missing-library diagnostics. Tests set `PAPER_LIBDIR`/`PAPER_LIBPATH` to
+  the temporary library directory so they do not write to `/lib/paper`.
+  `featurelib.paper` + `feature_consumer.paper` cover constants, bytes and
+  `Vector<Struct>` through a real object.
 
 ### Bundled math library (`math/math.paper`)
 
@@ -634,7 +792,9 @@ __C__function<double> sqrt(double: value);
 * `src/cffi.cpp` generates one C bridge:
   * standard includes plus user `<C_IMPORT>` headers,
   * float/double bit-conversion helpers,
-  * static prototypes plus raw bodies for embedded functions,
+  * prototypes plus raw bodies for embedded functions (static by default;
+    `publicBodies` makes them external for runtime-mode objects so the
+    inline-assembly ABI shims can call them after `ld -r`),
   * one `long long paper_cwrap_<prefix>_<name>(long long ...)` per C function
     (or `void` return) converting Paper ABI words to the declared C types and
     converting the C result back to Paper ABI bits.
@@ -666,29 +826,44 @@ __C__function<double> sqrt(double: value);
 
 * `src/lexer.*`: tokens, escapes, comments, UTF-8 handling in literals, raw
   `inline__asm__` body scanning, C import/lib tags, raw C function bodies.
-* `src/parser.*`: recursive descent + precedence climbing; import tag syntax is
-  lexed as two `<IMPORT>` tokens around a library name; `Vector<T>` types,
-  method calls, indexing, inline assembly, C function definitions/declarations.
+* `src/parser.*`: recursive descent + precedence climbing; top-level `const`
+  declarations; import tag syntax is lexed as two `<IMPORT>` tokens around a
+  library name; `Vector<T>` types, method calls, indexing, map bracket syntax,
+  inline assembly, C function definitions/declarations.
 * `src/sema.*`: scopes, function table, entry-point rules, implicit/explicit
   conversion matrix, import gating, imported library signatures, method
-  resolution, compound-assignment lowering, inline-assembly gating, C signature
-  validation and library-mode C rejection.
+  resolution, map `at`/`set` lowering, constant evaluation/inlining, cyclic
+  struct layout, compound-assignment lowering, inline-assembly gating, C
+  signature validation and library-mode C rejection.
 * `src/codegen.*`: per-function stack frames, slot allocation, expression
   evaluation, calls/stack arguments/alignment, literals as rodata, dynamic
-  packing/unpacking, vector element code, runtime calls, exported library
-  symbols, raw inline assembly emission; C functions are wrappers called with
-  the Paper ABI.
+  packing/unpacking, vector/bytes element code, map update staging, cyclic
+  field defaults, runtime calls, exported library symbols, raw inline assembly
+  emission; C functions are wrappers called with the Paper ABI.
+* `src/types.*`: type kinds (including `bytes`), sizes, `nameOf` /
+  `parseTypeName` (used by library metadata).
 * `src/cffi.*`: C compatibility/type mapping, generated bridge source with
   C-ABI wrappers and raw embedded C bodies.
 * `src/library.*`: `.o` search, ELF64 `.paper_exports` parsing, metadata type
   decoding, recursive dependency resolution and link-object list.
 * `src/runtime.cpp`: embedded MainLib/StdFileIO/Rnd_O/Vector runtime source
-  written and compiled per build.
+  written and compiled per build. Implements bytes, numeric parsing, random
+  access file I/O, Sys and eprint alongside the original runtime.
+* `runtime/`: Paper-hosted runtime (`MainLib.paper`, `StdFileIO.paper`,
+  `Rnd_O.paper`, `Vector.paper`). `runtime/build.sh` (or `make runtime`)
+  compiles each with `--runtime-symbols` (asm names `paper_<name>`), merges
+  them with `ld -r` into `runtime/paper_runtime.o`; `paper build/run --runtime
+  <object>` links that object instead of the embedded C++ source. Shared C
+  headers in `runtime/` describe the low-level layouts; C bodies embed the
+  byte-level work, while Paper functions own the exported symbols. The C++
+  runtime remains the default.
 * `src/main.cpp`: CLI (`build`, `run`, `compile --library`, `asm`, `check`),
-  temp dirs, library object assembly, C bridge compilation, `--c-include`/
-  `--c-flag`/`--c-link`, toolchain.
+  `--runtime <object>`, `--runtime-symbols`, temp dirs, library object
+  assembly, C bridge compilation, `--c-include`/`--c-flag`/`--c-link`,
+  toolchain.
 * `examples/`, `tests/` (cases + error cases; expected stdout/stderr/exit).
-  `examples/README.md` indexes the examples and argv usage.
+  `examples/README.md` indexes the examples and argv usage. `tests/run.sh`
+  builds the Paper runtime and runs a representative slice with `--runtime`.
 * `math/math.paper`: the bundled pure-Paper math library; `install.sh` compiles
   it to `/lib/paper/math.o`.
 * `StringMath/StringMath.paper`: the bundled byte-string class library;
@@ -704,8 +879,8 @@ __C__function<double> sqrt(double: value);
   only when the direct write is refused.
 * `docs.html`: complete self-contained language reference (topics, subtopics,
   grammar, quick reference). Keep it in sync with this file and `README.md`.
-* Build: `make`; test: `make test`; compiler flags: `-std=c++17 -O2 -Wall
-  -Wextra -Wpedantic` (clean).
+* Build: `make`; test: `make test`; Paper runtime: `make runtime`; compiler
+  flags: `-std=c++17 -O2 -Wall -Wextra -Wpedantic` (clean).
 
 When changing the language: add/adjust lexer/parser/sema/codegen, add tests,
 and update this file plus `README.md` and `docs.html`. Keep codegen and the ABI
@@ -725,7 +900,8 @@ library search/link behavior in sync, and keep failure paths fail-closed
   through compiled `.o` libraries, not source modules.
 * Libraries export every non-`main` function; there is no private visibility,
   namespacing, symbol versioning or cyclic-dependency support. Metadata is
-  `paperlib 1`; objects must be rebuilt when the format changes.
+  `paperlib 2` (readers still accept `paperlib 1`); objects must be rebuilt when
+  the format changes. Exported constants are inlined and carry no symbol.
 * Library output defaults to `/lib/paper` (or `PAPER_LIBDIR`); the basename must
   be a valid Paper identifier and match the `<IMPORT>` name. Objects are searched
   in `PAPER_LIBDIR` (default `/lib/paper`), the importing directory, cwd and
@@ -742,13 +918,21 @@ library search/link behavior in sync, and keep failure paths fail-closed
   relocation specifications. It can break the stack frame, calling convention
   or generated file; labels/directives are emitted verbatim and the compiler
   cannot verify register or memory effects.
-* Pointers are opaque buffers; file/vector handles don't convert to `dynamic`.
+* Pointers are opaque buffers; file/bytes/vector handles don't convert to
+  `dynamic`.
 * `file.read` reads at most 4095 bytes from the file start per call and needs a
-  4096-byte buffer; `rnd` writes text into a caller buffer (≥64 bytes) it cannot
-  size-check. Never pass literals as these buffers.
+  4096-byte buffer; use `read_at` for binary-safe random access. `rnd` writes
+  text into a caller buffer (≥64 bytes) it cannot size-check. Never pass
+  literals as these buffers.
 * Vector elements are 1..16 bytes; no insert/remove/clear API, no vector
-  literals. A declaration without an initializer allocates; vectors are never
-  freed without GC.
+  literals. Struct/class elements are 8-byte shared handles. A declaration
+  without an initializer allocates; vectors and bytes are never freed without
+  GC.
+* Compile-time constants accept only literal/constant expressions; there are no
+  global variables and constants cannot be mutated.
+* The Paper-hosted runtime in `runtime/` is optional and not the default. It
+  passes the representative `make test` slice; the C++ runtime in
+  `src/runtime.cpp` remains canonical for ABI changes.
 * `main` accepts `argc` and either a `Vector<string>` or raw `string*` `argv`;
   the raw form cannot be indexed in Paper.
 * Driver requires `g++`/GNU as; set `PAPER_CXX` to override the C++ driver.

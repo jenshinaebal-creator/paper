@@ -1,0 +1,6 @@
+<IMPORT>MainLib<IMPORT>
+
+function<int> main() {
+    print(parse_float("1.2.3"));
+    return 0;
+}

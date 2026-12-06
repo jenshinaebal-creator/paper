@@ -1,0 +1,60 @@
+<IMPORT>MainLib<IMPORT>
+
+struct Node {
+    int value;
+    Node next;
+}
+
+struct Tree {
+    int value;
+    Tree left;
+    Tree right;
+}
+
+function<int> list_total(Node: head, int: count) {
+    int total = 0;
+    Node current = head;
+    int i = 0;
+    while (i < count) {
+        total += current.value;
+        current = current.next;
+        i += 1;
+    }
+    return total;
+}
+
+function<int> tree_total(Tree: tree, int: depth) {
+    if (depth == 0) {
+        return tree.value;
+    }
+    return tree.value + tree_total(tree.left, depth - 1) +
+           tree_total(tree.right, depth - 1);
+}
+
+function<int> main() {
+    Node first;
+    Node second;
+    Node third;
+    first.value = 1;
+    second.value = 2;
+    third.value = 4;
+    first.next = second;
+    second.next = third;
+    print(list_total(first, 3));
+    first.next.value = 20;
+    print(second.value);
+    print(first.next.next.value);
+
+    Tree root;
+    Tree left;
+    Tree right;
+    root.value = 10;
+    left.value = 3;
+    right.value = 4;
+    root.left = left;
+    root.right = right;
+    print(tree_total(root, 1));
+    root.left.value = 30;
+    print(left.value);
+    return 0;
+}

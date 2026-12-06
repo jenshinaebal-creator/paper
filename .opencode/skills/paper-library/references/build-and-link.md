@@ -17,7 +17,7 @@ lib.o
 ├── .text          paper_fn_* (functions), paper_m_<Type>_* (methods)
 ├── .rodata        string literals, float constants
 ├── .rela.text     calls to runtime symbols and C wrappers
-├── .paper_exports paperlib 1 metadata (PROGBITS, non-alloc)
+├── .paper_exports paperlib 2 metadata (PROGBITS, non-alloc)
 ├── .symtab        T paper_fn_geo_sum / T paper_m_Vec2_sum; U paper_missing_return
 └── .note.GNU-stack
 ```
@@ -93,21 +93,24 @@ the hidden receiver as the first parameter. Two libraries may both export
 struct name — that is the `duplicate function` / struct-conflict diagnostic at
 import time.
 
-## Metadata format (`paperlib 1`)
+## Metadata format (`paperlib 2`)
 
 Emitted by `libraryMetadata()` in `src/main.cpp`, in this order: header, name,
-imports, functions, structs, methods, clibs.
+imports, constants, functions, structs, methods, clibs.
 
 ```text
-paperlib 1
+paperlib 2
 name cmathlib
 import MainLib
 import Vector
+const CMATH_SCALE double 0x3fe0000000000000
 fn cmath_sqrt double double
 fn sum int64 Vector<int64>
+fn node_total int64 Vector<Node>
 fn add int64 Counter*,int64
 struct Vec2 struct 16 x:int64:0,y:int64:8
 struct Counter class 8 value:int64:0:private
+struct Node struct 16 value:int64:0,next:Node:8
 method Counter add int64 int64
 method Counter get int64
 clib m
@@ -115,12 +118,15 @@ clib m
 
 Rules the reader enforces (`parseLibraryMetadata` in `src/library.cpp`):
 
-* First non-empty line must be exactly `paperlib 1`.
+* First non-empty line must be `paperlib 1` or `paperlib 2`; `const` requires 2.
 * Exactly one `name`; it must be an identifier and must equal the import name.
+* `const <name> <type> <value>` — identifier name, allowed type
+  (bool/char/integer/double/string), non-empty canonical value; duplicates
+  rejected. Consumers inline the value.
 * `fn <name> <return> [<p1>,<p2>,...]` — every non-builtin function, including
   methods, whose first parameter is the hidden `this` (`Counter*` here). Types
   parsed by `types::parseTypeName`; `void` parameters rejected; `main` rejected;
-  duplicate function names rejected.
+  duplicate function names rejected. `bytes` and `Vector<Name>` are valid.
 * `method <Struct> <name> <return> [<p1>,...]` — callable signature without
   `this`; owner must exist in the same metadata; duplicate `Owner.method`
   rejected.
@@ -222,5 +228,5 @@ Hand-writing `.paper_exports` into an assembly file is possible (the reader
 accepts space or comma field separators, `\r\n`, blank lines, duplicate
 `import`/`clib` lines collapse), but not recommended: the compiler emits and
 validates the same format, and the version guard means hand-written objects
-must be rebuilt when `paperlib 1` changes. Use `readelf -p .paper_exports` to
+must be rebuilt when `paperlib 2` changes. Use `readelf -p .paper_exports` to
 inspect, never `strings` alone (symbol names in `.strtab` can look similar).

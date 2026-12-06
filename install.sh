@@ -9,6 +9,10 @@
 # with --library and copied into the library store. The file basename without
 # .paper is the import name, which is why math/math.paper installs as
 # /lib/paper/math.o and is imported with <IMPORT>math<IMPORT>.
+#
+# The Paper-hosted runtime in runtime/ is compiled with --runtime-symbols and
+# merged into /lib/paper/paper_runtime.o for `paper build/run --runtime`. It is
+# not an importable library; the C++ runtime remains the default.
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -69,6 +73,33 @@ else
         printf '    %s -> %s/%s.o\n' "${src#"$root"/}" "$libdir" "$name"
     done
 
+    rm -rf "$staging"
+    trap - EXIT INT TERM
+fi
+
+# Optional Paper-hosted runtime object.
+if [ -d "$root/runtime" ]; then
+    staging=$(mktemp -d)
+    trap 'rm -rf "$staging"' EXIT INT TERM
+    printf '==> building the Paper-hosted runtime\n'
+    runtime_ok=1
+    for name in MainLib StdFileIO Rnd_O Vector; do
+        if ! PAPER_LIBDIR="$staging" "$bindir/paper" compile \
+            "$root/runtime/$name.paper" --library --runtime-symbols \
+            -o "$staging/$name.o" --c-include "$root/runtime" >/dev/null 2>&1; then
+            printf '    %s failed, keeping the C++ runtime only\n' "$name" >&2
+            runtime_ok=0
+            break
+        fi
+    done
+    if [ "$runtime_ok" -eq 1 ] && command -v ld >/dev/null 2>&1; then
+        if ld -r -o "$staging/paper_runtime.o" "$staging/MainLib.o" \
+            "$staging/StdFileIO.o" "$staging/Rnd_O.o" "$staging/Vector.o"; then
+            as_root install -m 644 "$staging/paper_runtime.o" \
+                "$libdir/paper_runtime.o"
+            printf '    runtime/ -> %s/paper_runtime.o\n' "$libdir"
+        fi
+    fi
     rm -rf "$staging"
     trap - EXIT INT TERM
 fi

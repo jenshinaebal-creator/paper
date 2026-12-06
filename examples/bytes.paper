@@ -1,0 +1,31 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>StdFileIO<IMPORT>
+
+const int64 HEADER = 0x50415045; // "PAPE"
+
+function<int> main() {
+    bytes packet = bytes_alloc(0);
+    packet.append_int(HEADER, 16);
+    packet.append_char(':');
+    packet.append_string("hello");
+    packet.append_char('\0');
+    packet.append_int(255, 10);
+
+    print(packet.length());
+    print(packet.to_string());
+    print(int: packet[0]);
+
+    file out = file.open("/tmp/paper_bytes_example.bin");
+    out.write_bytes(packet);
+    print(out.size());
+
+    bytes header = out.read_at(0, 4);
+    print(header.length());
+    bytes tail = out.read_at(16, 32);
+    print(tail.to_string());
+
+    print(parse_int("0b1010", 0));
+    print(parse_int("-1_000", 10));
+    print(parse_float("6.25e-1"));
+    return 0;
+}

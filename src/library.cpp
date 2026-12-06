@@ -117,7 +117,7 @@ std::string sectionName(const std::vector<unsigned char> &data,
 
 bool isBuiltinLibraryName(const std::string &name) {
     return name == "MainLib" || name == "StdFileIO" || name == "Rnd_O" ||
-           name == "Vector" || name == "assembly";
+           name == "Vector" || name == "Sys" || name == "assembly";
 }
 
 LibraryInfo readLibraryObject(const std::string &path,
@@ -197,11 +197,13 @@ LibraryInfo readLibraryObject(const std::string &path,
     info.objectPath = path;
     bool sawHeader = false;
     bool sawName = false;
+    int metadataVersion = 0;
     std::set<std::string> importSet;
     std::set<std::string> functionSet;
     std::set<std::string> clibSet;
     std::set<std::string> structSet;
     std::set<std::string> methodSet;
+    std::set<std::string> constantSet;
     std::istringstream lines(text);
     std::string raw;
     int metadataLine = 0;
@@ -218,9 +220,10 @@ LibraryInfo readLibraryObject(const std::string &path,
         std::string entry = trim(raw);
         if (entry.empty()) continue;
         if (!sawHeader) {
-            if (entry != "paperlib 1")
+            if (entry != "paperlib 1" && entry != "paperlib 2")
                 libraryError(path, line, col,
                              "unsupported library metadata version");
+            metadataVersion = entry == "paperlib 2" ? 2 : 1;
             sawHeader = true;
             continue;
         }
@@ -378,6 +381,21 @@ LibraryInfo readLibraryObject(const std::string &path,
             if (!structSet.insert(structure.name).second)
                 malformed("duplicate struct '" + structure.name + "'");
             info.structs.push_back(structure);
+        } else if (key == "const") {
+            if (metadataVersion < 2)
+                malformed("const entries require paperlib 2");
+            std::istringstream value(rest);
+            LibraryConstant constant;
+            if (!(value >> constant.name >> constant.typeName >>
+                  constant.valueText))
+                malformed("const needs a name, type and value");
+            std::string extra;
+            if (value >> extra) malformed("extra const metadata");
+            if (!isIdentifier(constant.name))
+                malformed("invalid constant name");
+            if (!constantSet.insert(constant.name).second)
+                malformed("duplicate constant '" + constant.name + "'");
+            info.constants.push_back(constant);
         } else if (key == "method") {
             std::istringstream value(rest);
             LibraryMethod method;
@@ -453,6 +471,22 @@ LibraryInfo readLibraryObject(const std::string &path,
                 malformed("void parameter type in method '" + method.owner + "." +
                           method.name + "'");
         }
+    }
+    for (const LibraryConstant &constant : info.constants) {
+        TypePtr type = types::parseTypeName(constant.typeName);
+        bool allowed =
+            type && (type->kind == TypeKind::Bool || type->kind == TypeKind::Char ||
+                     type->kind == TypeKind::Int8 ||
+                     type->kind == TypeKind::Int16 ||
+                     type->kind == TypeKind::Int32 ||
+                     type->kind == TypeKind::Int64 ||
+                     type->kind == TypeKind::Float64 ||
+                     type->kind == TypeKind::String);
+        if (!allowed)
+            malformed("constant '" + constant.name + "' has unsupported type '" +
+                      constant.typeName + "'");
+        if (constant.valueText.empty())
+            malformed("constant '" + constant.name + "' has no value");
     }
 
     if (info.name != expectedName)

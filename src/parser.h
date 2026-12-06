@@ -42,6 +42,7 @@ private:
     void parseImport(Program &program);
     void parseCImport(Program &program);
     void parseCLib(Program &program);
+    std::shared_ptr<ConstDecl> parseConst();
     std::shared_ptr<FunctionInfo> parseFunction();
     std::shared_ptr<FunctionInfo> parseCFunction();
     void parseStruct(Program &program, bool isClass);
