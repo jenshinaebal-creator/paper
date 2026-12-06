@@ -14,12 +14,12 @@ matches / stale / missing / contradiction.
 |---|---|---|---|---|---|
 | CLI, commands, flags, version | Status, Compiler/repo map | Quick start, Commands | #build, #commands, #toolchain | `paper/SKILL.md` Workflow + cheat sheet | `./paper --help`, `./paper --version`, run each flag in `/tmp` |
 | Files, comments, statements, identifiers, literals, escapes | Syntax preamble, Literals | Files/comments/statements, Types→literals | #lexical, #literals, #escapes, #statements | `paper/SKILL.md` rules 3/9, `language.md` Files/Imports | `tests/cases/literals.paper`, `arithmetic.paper`, `tests/errors/` |
-| Imports (builtins, user libs, C tags) | Syntax→Imports, C interop | Imports | #imports, #compiling-library | `paper/SKILL.md` rule 6, `stdlib.md` Libraries | `compiler/70_library.paper:lib_find`, `tests/libs/consumer.paper` |
+| Imports (builtins, user libs, C tags) | Syntax→Imports, C interop | Imports | #imports, #compiling-library | `paper/SKILL.md` rule 6, `stdlib.md` Libraries | `src/library.paper:lib_find`, `tests/libs/consumer.paper` |
 | Entry point, `main` forms, argv | Status, Syntax→Entry point | Entry point, examples/README | #entry-point, #main-signatures, #argv | `paper/SKILL.md` rule 5, `recipes.md` #2 | `tests/cases/main_args.paper`, `hello.paper`, `examples/args.paper` |
-| Types and sizes | Types | Types | #types, #type-sizes, #integer-semantics | `paper/SKILL.md` Types, `language.md` Types | `compiler/40_types.paper:type_name_of`, `tests/cases/integers.paper`, `floats.paper` |
+| Types and sizes | Types | Types | #types, #type-sizes, #integer-semantics | `paper/SKILL.md` Types, `language.md` Types | `src/types.paper:type_name_of`, `tests/cases/integers.paper`, `floats.paper` |
 | Variables, scope, declarations | Variables | Variables and declarations | #variables, #declarations, #scope | `paper/SKILL.md` cheat sheet | `tests/cases/locals.paper`, error cases for redeclaration |
 | Structs/classes, visibility, layout, methods | Structs and classes | Structs and classes | #structs, #struct-declaration … #struct-limits | `paper/SKILL.md` cheat sheet, `language.md` Structs, `paper-library/export-surface.md` | `tests/cases/structs.paper`, `classes.paper`, `tests/libs/structlib.paper` + `readelf` |
-| Functions, returns, ABI | Functions | Functions | #function-syntax, #returns, #calls-and-abi, #abi | `paper/SKILL.md` rule 5, `language.md` Functions | `tests/cases/functions.paper`, `compiler/60_codegen.paper` ABI order |
+| Functions, returns, ABI | Functions | Functions | #function-syntax, #returns, #calls-and-abi, #abi | `paper/SKILL.md` rule 5, `language.md` Functions | `tests/cases/functions.paper`, `src/codegen.paper` ABI order |
 | Expressions, precedence, assignment | Expressions/operators | Expressions and operators | #precedence … #assignment | `paper/SKILL.md` Operators | `tests/cases/arithmetic.paper`, `control.paper`, `dynamic_ops.paper` |
 | Casts and conversions | Casts and conversions | Casts | #casts, #explicit-casts, #implicit-conversions, #explicit-only | `paper/SKILL.md` Operators/rules, `language.md` Casts | `tests/cases/floats.paper`, `dynamic.paper`, error cases |
 | Dynamic values | Dynamic values | Dynamic values | #dynamic-values, #dynamic-tags, #dynamic-operations | `paper/SKILL.md` runtime table, `language.md` Dynamic | `tests/cases/dynamic.paper`, `dynamic_ops.paper` |
@@ -44,8 +44,8 @@ matches / stale / missing / contradiction.
 
 | Topic | AGENTS.md | README.md | docs.html | Skills | Evidence |
 |---|---|---|---|---|---|
-| Library naming, output path, `PAPER_LIBDIR`/`PAPER_LIBPATH`, search order | Libraries (.o) | Libraries (.o), Commands | #compiling-library, #library-example | `paper-library/SKILL.md` output rules, `build-and-link.md` | `compiler/90_driver.paper:drv_resolve_library_output`, `librarySearchDirs`; run a build |
-| Exported symbols and metadata `paperlib 2` | Libraries (.o) | Libraries (.o) | #library-metadata, #library-dependencies | `paper-library/SKILL.md` metadata, `build-and-link.md` | `readelf -p .paper_exports`, `nm -g`, `compiler/90_driver.paper:drv_library_metadata` |
+| Library naming, output path, `PAPER_LIBDIR`/`PAPER_LIBPATH`, search order | Libraries (.o) | Libraries (.o), Commands | #compiling-library, #library-example | `paper-library/SKILL.md` output rules, `build-and-link.md` | `src/driver.paper:drv_resolve_library_output`, `librarySearchDirs`; run a build |
+| Exported symbols and metadata `paperlib 2` | Libraries (.o) | Libraries (.o) | #library-metadata, #library-dependencies | `paper-library/SKILL.md` metadata, `build-and-link.md` | `readelf -p .paper_exports`, `nm -g`, `src/driver.paper:drv_library_metadata` |
 | Struct/class export, defaults, privacy | Libraries (.o) | Libraries (.o) | #library-metadata | `paper-library/export-surface.md`, `paper/SKILL.md` structs | `tests/libs/structlib.paper` + consumer; defaults/private probes |
 | Dependency chains, cycles, transitive linking | Libraries (.o) | Libraries (.o) | #library-dependencies | `paper-library/SKILL.md` rule 7, `recipes.md` #5 | build `basemath → geomath → app`, drop direct import |
 | C inside a library (bridge merge, prefixed wrappers, `clib`) | C interoperability | C interoperability | #c-libraries | `paper-library/SKILL.md` rule 8, `build-and-link.md` C interop | `tests/libs/cmathlib.paper`, `grep -a clib`, `nm` wrapper |
@@ -58,7 +58,7 @@ matches / stale / missing / contradiction.
 
 These change often and are the usual stale-skill suspects:
 
-1. **Version strings.** `compiler/90_driver.paper:kVersion`, `docs.html` eyebrow and footer,
+1. **Version strings.** `src/driver.paper:kVersion`, `docs.html` eyebrow and footer,
    `paper --version`. All must agree; the skills carry no version.
 2. **CLI usage.** Adding a flag or subcommand changes `usage()`, README's command
    table and docs `#commands`; skills repeat the common subset.

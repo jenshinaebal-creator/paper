@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
-# Build the Paper compiler and the Paper-hosted runtime.
+# Build the Paper compiler and the Paper runtime.
 #
-#   ./compiler/build.sh                    # self-hosted build using ./paper,
-#                                          # or compiler/bootstrap/paper on a
-#                                          # clean checkout
-#   PAPER=compiler/.build/paperc ./compiler/build.sh
+#   ./src/build.sh                         # rebuild with ./paper, the bootstrap
+#                                          # seed, or an installed paper
+#   PAPER=src/.build/paperc ./src/build.sh
 #
 # BUILD_DIR and OUT select the scratch directory and output binary. The merged
 # runtime object is written next to the compiler as paper_runtime.o, which is
@@ -12,41 +11,43 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-build_dir=${BUILD_DIR:-$root/compiler/.build}
+build_dir=${BUILD_DIR:-$root/src/.build}
 out=${OUT:-$build_dir/paperc}
 
 paper_bin=${PAPER:-}
 if [[ -z "$paper_bin" ]]; then
     if [[ -x "$root/paper" ]]; then
         paper_bin=$root/paper
-    elif [[ -x "$root/compiler/bootstrap/paper" ]]; then
-        paper_bin=$root/compiler/bootstrap/paper
+    elif [[ -x "$root/src/bootstrap/paper" ]]; then
+        paper_bin=$root/src/bootstrap/paper
+    elif command -v paper >/dev/null 2>&1; then
+        paper_bin=$(command -v paper)
     else
-        echo "compiler/build.sh: no bootstrap compiler found" >&2
-        echo "expected ./paper or compiler/bootstrap/paper (set PAPER=...)" >&2
+        echo "src/build.sh: no Paper compiler found" >&2
+        echo "place one at ./paper or src/bootstrap/paper, or set PAPER=..." >&2
         exit 1
     fi
 fi
 
 if [[ ! -x "$paper_bin" ]]; then
-    echo "compiler/build.sh: compiler not executable: $paper_bin" >&2
+    echo "src/build.sh: compiler not executable: $paper_bin" >&2
     exit 1
 fi
 
 mkdir -p "$build_dir" "$(dirname "$out")"
 
 modules=(
-    compiler/00_prelude.paper
-    compiler/10_util.paper
-    compiler/20_lexer.paper
-    compiler/30_parser.paper
-    compiler/40_types.paper
-    compiler/50_sema.paper
-    compiler/55_sema_expr.paper
-    compiler/60_codegen.paper
-    compiler/70_library.paper
-    compiler/80_cffi.paper
-    compiler/90_driver.paper
+    src/prelude.paper
+    src/util.paper
+    src/lexer.paper
+    src/parser.paper
+    src/types.paper
+    src/sema.paper
+    src/sema_expr.paper
+    src/codegen.paper
+    src/library.paper
+    src/cffi.paper
+    src/driver.paper
 )
 
 : >"$build_dir/compiler.paper"

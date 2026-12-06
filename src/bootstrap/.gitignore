@@ -1,0 +1,4 @@
+# The bootstrap compiler is local-only; a source checkout is built with any
+# existing Paper compiler (./paper, a seed dropped here, or `paper` on PATH).
+*
+!.gitignore

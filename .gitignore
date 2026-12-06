@@ -4,8 +4,6 @@
 *.s
 a.out
 
-# Generated paper-hosted compiler build products.
-compiler/.build/
+# Generated compiler build products.
+src/.build/
 
-# The bootstrap seed ships with its runtime object.
-!compiler/bootstrap/paper_runtime.o

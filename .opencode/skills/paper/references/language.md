@@ -2,8 +2,8 @@
 
 Complete reference: repo `README.md`, `AGENTS.md` and `docs.html`. This is the
 working digest; check `paper --version` for the compiler in use. The compiler
-and runtime are written in Paper: `compiler/` builds `./paper`, and
-`compiler/bootstrap/paper` is the checked-in seed for a clean checkout.
+and runtime are written in Paper: `src/` builds `./paper`, and
+`src/bootstrap/paper` is the checked-in seed for a clean checkout.
 `PAPER_BIN` selects the compiler for the test suite.
 
 ## Files, comments, statements

@@ -11,7 +11,7 @@ cd "$root"
 section() { printf '\n== %s\n' "$1"; }
 
 section "compiler version"
-grep -n '2\.0\.0' compiler/90_driver.paper | head -3
+grep -n '2\.0\.0' src/driver.paper | head -3
 if [ -x ./paper ]; then
     ./paper --version
 else
@@ -26,11 +26,11 @@ else
 fi
 
 section "builtin imports"
-grep -o 'name == "[^"]*"' compiler/70_library.paper | sed 's/name == "//;s/"//' | sort -u
+grep -o 'name == "[^"]*"' src/library.paper | sed 's/name == "//;s/"//' | sort -u
 
 section "library metadata version and keys"
-grep -n 'paperlib [12]' compiler/*.paper | head -3
-grep -o 'append_string("[a-z]* ' compiler/90_driver.paper | sed 's/append_string("//' | sort -u
+grep -n 'paperlib [12]' src/*.paper | head -3
+grep -o 'append_string("[a-z]* ' src/driver.paper | sed 's/append_string("//' | sort -u
 
 section "doc version stamps"
 grep -n 'Paper [0-9][0-9.]*' docs.html README.md 2>/dev/null || true

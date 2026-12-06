@@ -20,7 +20,7 @@ stage0=${1:-./paper}
 shift || true
 stages=("$@")
 if [[ ${#stages[@]} -eq 0 ]]; then
-    stages=(compiler/bootstrap/paper)
+    stages=(src/bootstrap/paper)
 fi
 for stage in "${stages[@]}"; do
     if [[ ! -x "$stage" ]]; then

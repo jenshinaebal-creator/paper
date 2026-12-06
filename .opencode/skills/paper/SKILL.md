@@ -6,7 +6,7 @@ description: Write, edit and debug Paper (.paper) programs — the statically ty
 # Paper
 
 Paper is a small statically typed, compiled language (x86-64 Linux target). The
-compiler and runtime are written in Paper: the compiler lives in `compiler/`
+compiler and runtime are written in Paper: the compiler lives in `src/`
 and is installed as `./paper` by `make`; the runtime lives in `runtime/` and is
 built into `paper_runtime.o` next to it. The compiler lexes, parses, type-checks
 and emits GNU `as` Intel-syntax assembly, then links the runtime object with
@@ -67,7 +67,7 @@ PAPER_LIBDIR=/tmp/paper-libs ./paper run app.paper
 make runtime                           # optional Paper-hosted runtime object
 ./paper run app.paper --runtime runtime/paper_runtime.o
 PAPER_BIN=./paper ./tests/run.sh
-./tests/differential.sh ./paper compiler/bootstrap/paper
+./tests/differential.sh ./paper src/bootstrap/paper
 make test                              # end-to-end suite
 ./install.sh                           # compiler + bundled libraries
 ```
@@ -80,9 +80,9 @@ validate C signatures.
 Target and toolchain: Linux x86-64, `g++` + GNU `as` on `PATH` at compile time,
 libc/libstdc++ for generated executables. `PAPER_CXX` overrides the linker
 driver; `PAPER_LIBDIR`/`PAPER_LIBPATH` control library storage and search. The
-compiler is built by `compiler/build.sh` with `PAPER`/`BUILD_DIR`/`OUT`;
-`compiler/bootstrap/paper` is the checked-in seed for clean checkouts, and
-`compiler/README.md` records the bootstrap chain.
+compiler is built by `src/build.sh` with `PAPER`/`BUILD_DIR`/`OUT`;
+`src/bootstrap/paper` is the checked-in seed for clean checkouts, and
+`src/README.md` records the bootstrap chain.
 
 ## Minimal valid program
 

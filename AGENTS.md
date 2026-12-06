@@ -10,15 +10,15 @@ This file is the living specification: keep it in sync with the implementation.
 
 Implemented in this repository:
 
-* Compiler written in Paper in `compiler/`; `./paper` after `make`. The
+* Compiler written in Paper in `src/`; `./paper` after `make`. The
   modules cover driver, lexer, parser, sema, x86-64 codegen, ELF metadata and
   the C bridge, and are concatenated into `.build/compiler.paper` by
-  `compiler/build.sh`.
+  `src/build.sh`.
 * Bootstrap: `make` rebuilds `./paper` with the existing compiler, or with the
-  checked-in `compiler/bootstrap/paper` seed on a clean checkout. The seed is
-  also used to run the stage1 -> stage2 -> stage3 chain in `compiler/README.md`.
+  local `src/bootstrap/paper` seed (gitignored) on a clean checkout. A compiler
+  on `PATH` also works. The seed is also used to run the stage1 -> stage2 -> stage3 chain in `src/README.md`.
 * Runtime (MainLib, StdFileIO, Rnd_O, Sys, Vector) written in Paper plus raw
-  Linux x86-64 syscalls. `compiler/build.sh` builds and merges the four runtime
+  Linux x86-64 syscalls. `src/build.sh` builds and merges the four runtime
   objects into `paper_runtime.o` next to the compiler; it is the default runtime
   linked into new programs. Library objects leave runtime symbols undefined
   until a consumer links them.
@@ -63,7 +63,7 @@ Implemented in this repository:
   `Rnd_O.paper` and `Vector.paper` implementing the runtime symbols using only
   Paper and `inline__asm__` raw Linux x86-64 syscalls (`read`, `write`, `open`,
   `close`, `lseek`, `fstat`, `mmap`, `exit`, `execve`, `fork`, `pipe`, `wait4`,
-  `ioctl`) with no `<C_IMPORT>`. `compiler/build.sh` compiles them with
+  `ioctl`) with no `<C_IMPORT>`. `src/build.sh` compiles them with
   `--runtime-symbols`, merges them with `ld -r`, and writes `paper_runtime.o`
   next to the compiler. The driver links that object into new programs by
   default; `--runtime <object>` and `PAPER_RUNTIME` select another object.
@@ -631,7 +631,7 @@ PAPER_LIBDIR=/tmp/libs ./paper compile code.paper --library
   emitted. Imported constants are decoded into the sema constant map and inlined.
   `clib` records a `<C_LIB>` the consumer must add to its link line; unknown
   entry keys are a hard error, so older readers reject newer objects.
-* `compiler/70_library.paper` contains a bounds-checked ELF64 little-endian section
+* `src/library.paper` contains a bounds-checked ELF64 little-endian section
   reader (no external `nm`/`objcopy` dependency), metadata parser, and
   `LibraryResolver`. It searches `PAPER_LIBDIR` (default `/lib/paper`), the
   importing source/object directory, the current directory, then
@@ -807,7 +807,7 @@ __C__function<double> sqrt(double: value);
 * Codegen skips C function definitions. Call sites use the normal Paper ABI
   (including float/double bits and stack arguments) and call the generated
   wrapper.
-* `compiler/80_cffi.paper` generates one C bridge:
+* `src/cffi.paper` generates one C bridge:
   * standard includes plus user `<C_IMPORT>` headers,
   * float/double bit-conversion helpers,
   * prototypes plus raw bodies for embedded functions (static by default;
@@ -842,14 +842,14 @@ __C__function<double> sqrt(double: value);
 
 ## Compiler / repo map
 
-* `compiler/`: the Paper compiler. `00_prelude.paper` (shared records),
-  `10_util.paper` (paths/shell/raw I/O), `20_lexer.paper`, `30_parser.paper`,
-  `40_types.paper`, `50_sema.paper` + `55_sema_expr.paper`, `60_codegen.paper`,
-  `70_library.paper` (ELF/metadata), `80_cffi.paper`, `90_driver.paper` (CLI
-  and toolchain). `compiler/build.sh` concatenates the modules in that order,
+* `src/`: the Paper compiler. `prelude.paper` (shared records),
+  `util.paper` (paths/shell/raw I/O), `lexer.paper`, `parser.paper`,
+  `types.paper`, `sema.paper` + `sema_expr.paper`, `codegen.paper`,
+  `library.paper` (ELF/metadata), `cffi.paper`, `driver.paper` (CLI
+  and toolchain). `src/build.sh` concatenates the modules in that order,
   builds the compiler, then builds and merges the runtime object next to it.
-  `compiler/bootstrap/paper` is the checked-in seed used when `./paper` does
-  not exist. `compiler/README.md` records the bootstrap, timings, decisions and
+  `src/bootstrap/paper` is the local seed (gitignored) used when `./paper`
+  does not exist; a `paper` on `PATH` is the final fallback. `src/README.md` records the bootstrap, timings, decisions and
   known gaps.
 * `tests/differential.sh`: bootstrap-vs-stage harness over `tests/cases`,
   `tests/errors`, `tests/libs` and every consumer; `paper asm` output,
@@ -885,7 +885,7 @@ __C__function<double> sqrt(double: value);
 * Build: `make` (rebuilds `./paper` with itself or the bootstrap seed, then
   rebuilds `paper_runtime.o`); `make compiler` is the same target; test:
   `PAPER_BIN=./paper ./tests/run.sh` or `make test`;
-  differential: `./tests/differential.sh ./paper compiler/bootstrap/paper`;
+  differential: `./tests/differential.sh ./paper src/bootstrap/paper`;
   Paper runtime: `make runtime`; generated code is assembled/linked with
   `g++` (`-O2 -std=c++17`).
 
@@ -946,8 +946,9 @@ library search/link behavior in sync, and keep failure paths fail-closed
 * The compiler's string literals are NUL-terminated, so a literal containing an
   embedded `\0` is truncated at that byte in generated `.byte` data.
 * The driver shells out to `mktemp`, `realpath`, `test`, `rm` and `mkdir`.
-* Building from a clean checkout uses the checked-in Linux x86-64
-  `compiler/bootstrap/paper` seed; there is no C++ stage0 fallback.
+* Building from a clean checkout needs an existing Paper compiler: `./paper`, a
+  seed at `src/bootstrap/paper`, or `paper` on `PATH`. The seed is Linux x86-64
+  and gitignored; there is no C++ fallback.
 * `main` accepts `argc` and either a `Vector<string>` or raw `string*` `argv`;
   the raw form cannot be indexed in Paper.
 * Driver requires `g++`/GNU as for assembly/linking; set `PAPER_CXX` to override

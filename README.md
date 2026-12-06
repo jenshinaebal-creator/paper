@@ -44,9 +44,9 @@ make runtime              # rebuild runtime/paper_runtime.o explicitly
 make test                 # end-to-end cases against ./paper
 ```
 
-`tests/differential.sh ./paper compiler/bootstrap/paper` compares assembly and
+`tests/differential.sh ./paper src/bootstrap/paper` compares assembly and
 metadata byte-for-byte, then compares stdout, stderr and exit status for every
-test case, error case, library and consumer. `compiler/README.md` records the
+test case, error case, library and consumer. `src/README.md` records the
 three-stage bootstrap, timings, decisions and known gaps.
 
 `examples/README.md` indexes every example, the supported `main` signatures and
@@ -64,8 +64,9 @@ override both locations:
 
 Requirements: Linux x86-64, `g++` + GNU `as` on `PATH` at compile time (the
 driver assembles the emitted `.s` and links the runtime object), and libc for
-generated programs. Building from a clean checkout uses the checked-in
-`compiler/bootstrap/paper` seed; `make` then rebuilds `./paper` with itself.
+generated programs. Building from a clean checkout needs an existing Paper compiler: `./paper`,
+a seed at `src/bootstrap/paper` (gitignored), or `paper` on `PATH`; `make`
+then rebuilds `./paper` with itself.
 Set `PAPER_CXX` to use a different linker driver.
 
 ## Commands
@@ -495,7 +496,7 @@ Wrapper symbols carry the library name (`paper_cwrap_cmathlib_sqrt`), so two
 libraries may wrap the same C function without a duplicate-symbol error.
 `--c-include` and `--c-flag` apply to `paper compile --library` as well.
 
-Extra compiler/linker controls:
+Extra src/linker controls:
 
 ```sh
 ./paper run app.paper --c-include /opt/glfw/include --c-flag -DGLFW_INCLUDE_NONE --c-link -lglfw
@@ -1011,7 +1012,7 @@ print(numbers[1]);         // 10
 `runtime/` implements the runtime symbols in pure Paper plus `inline__asm__`
 Linux x86-64 syscalls (`read`, `write`, `open`, `close`, `lseek`, `fstat`,
 `mmap`, `exit`, `execve`, `fork`, `pipe`, `wait4`, `ioctl`); it has no
-`<C_IMPORT>` and no embedded C. It is the default runtime: `compiler/build.sh`
+`<C_IMPORT>` and no embedded C. It is the default runtime: `src/build.sh`
 builds and merges it into `paper_runtime.o` next to `./paper`, and the driver
 links that object into new programs. `--runtime <object>` and `PAPER_RUNTIME`
 select another object:
@@ -1036,35 +1037,35 @@ slice against it; normal runs use the copy next to the compiler.
 
 ## Compiler structure
 
-The compiler is written in Paper. `compiler/build.sh` concatenates its modules
+The compiler is written in Paper. `src/build.sh` concatenates its modules
 into `.build/compiler.paper`, builds `./paper` with the existing compiler (or
-`compiler/bootstrap/paper` on a clean checkout), then builds and merges the
+`src/bootstrap/paper` on a clean checkout), then builds and merges the
 runtime object next to it:
 
 ```sh
 make
-PAPER=compiler/bootstrap/paper OUT=compiler/.build/stage1/paperc1 \
-  BUILD_DIR=compiler/.build/stage1 compiler/build.sh
+PAPER=src/bootstrap/paper OUT=src/.build/stage1/paperc1 \
+  BUILD_DIR=src/.build/stage1 src/build.sh
 ```
 
 | Path | Role |
 |---|---|
-| `compiler/00_prelude.paper` | shared records, constants and compiler state |
-| `compiler/10_util.paper` | paths, shell quoting, raw output/exit, file helpers |
-| `compiler/20_lexer.paper` | tokens, strings/chars, comments, raw asm/C bodies, import tags |
-| `compiler/30_parser.paper` | recursive-descent parser into the generic AST |
-| `compiler/40_types.paper` | type construction/interning, equality, metadata names |
-| `compiler/50_sema.paper`, `55_sema_expr.paper` | scopes, functions, imports, structs, constants, expressions, methods, map sugar |
-| `compiler/60_codegen.paper` | x86-64 System V assembly, the same instructions as the 1.0.0 implementation |
-| `compiler/70_library.paper` | ELF `.paper_exports` reader, metadata parser, dependency resolution |
-| `compiler/80_cffi.paper` | C type mapping and generated bridge |
-| `compiler/90_driver.paper` | CLI, temp directories, toolchain, metadata writer |
+| `src/prelude.paper` | shared records, constants and compiler state |
+| `src/util.paper` | paths, shell quoting, raw output/exit, file helpers |
+| `src/lexer.paper` | tokens, strings/chars, comments, raw asm/C bodies, import tags |
+| `src/parser.paper` | recursive-descent parser into the generic AST |
+| `src/types.paper` | type construction/interning, equality, metadata names |
+| `src/sema.paper`, `sema_expr.paper` | scopes, functions, imports, structs, constants, expressions, methods, map sugar |
+| `src/codegen.paper` | x86-64 System V assembly, the same instructions as the 1.0.0 implementation |
+| `src/library.paper` | ELF `.paper_exports` reader, metadata parser, dependency resolution |
+| `src/cffi.paper` | C type mapping and generated bridge |
+| `src/driver.paper` | CLI, temp directories, toolchain, metadata writer |
 | `runtime/` | pure-Paper runtime sources and `build.sh`; the merged object is the default runtime |
 | `tests/differential.sh` | bootstrap-vs-stage assembly/metadata and behaviour comparison |
 | `docs.html` | self-contained language reference |
 | `examples/` | runnable sample programs; library examples in `examples/library/` |
 | `tests/` | end-to-end cases, library cases and expected output; `make test` |
-| `compiler/bootstrap/paper`, `paper_runtime.o` | checked-in Linux x86-64 seed compiler and its runtime object |
+| `src/bootstrap/` | gitignored local seed slot (`paper`, `paper_runtime.o`); put a Paper compiler there for a source-only build |
 
 Generated code uses Intel-syntax GNU assembly, RIP-relative literals, a 16-byte
 stack alignment invariant, and System V argument registers. User `main` is
@@ -1095,10 +1096,10 @@ without the runtime.
   The generated C bridge makes C `stdout`/`stderr` unbuffered so embedded C
   output keeps program order with Paper's raw writes; C code from a non-bridge
   library can still flush late.
-* The compiler is built from `compiler/*.paper`. The driver shells out to
-  `mktemp`, `realpath`, `test`, `rm` and `mkdir`. A clean checkout needs the
-  checked-in Linux x86-64 `compiler/bootstrap/paper` seed or an existing
-  Paper compiler.
+* The compiler is built from `src/*.paper`. The driver shells out to
+  `mktemp`, `realpath`, `test`, `rm` and `mkdir`. A clean checkout needs an
+  existing Paper compiler: `./paper`, a seed at `src/bootstrap/paper`
+  (gitignored), or `paper` on `PATH`.
 * Paper string literals are NUL-terminated in the compiler's token model, so a
   literal containing an embedded `\0` is truncated in generated data.
 * Pointers are opaque buffers: no dereference syntax, indexing, or arithmetic.
