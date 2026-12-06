@@ -3,7 +3,9 @@ set -u
 
 cd "$(dirname "$0")/.."
 
-if [[ ! -x ./paper ]]; then
+PAPER_BIN=${PAPER_BIN:-./paper}
+
+if [[ ! -x "$PAPER_BIN" ]]; then
     make >/dev/null || exit 1
 fi
 
@@ -24,7 +26,7 @@ for source in tests/cases/*.paper; do
 
     program_args=()
     [[ -f "$argsfile" ]] && read -r -a program_args <"$argsfile"
-    run_prefix=(./paper run "$source")
+    run_prefix=("$PAPER_BIN" run "$source")
     [[ ${#program_args[@]} -gt 0 ]] && run_prefix+=(-- "${program_args[@]}")
 
     if [[ -f "$input" ]]; then
@@ -58,7 +60,7 @@ done
 for source in tests/errors/*.paper; do
     name=$(basename "$source" .paper)
     expect="tests/errors/$name.expect"
-    ./paper check "$source" >"$tmp/out" 2>"$tmp/err"
+    "$PAPER_BIN" check "$source" >"$tmp/out" 2>"$tmp/err"
     status=$?
     if [[ $status -eq 0 ]]; then
         echo "FAIL error/$name: compiled successfully, expected failure"
@@ -80,7 +82,7 @@ done
 libdir="$tmp/libraries"
 mkdir -p "$libdir"
 
-if PAPER_LIBDIR="$libdir" ./paper compile tests/libs/mathlib.paper --library \
+if PAPER_LIBDIR="$libdir" "$PAPER_BIN" compile tests/libs/mathlib.paper --library \
     -o "$libdir/mathlib.o" >"$tmp/out" 2>"$tmp/err"; then
     pass=$((pass + 1))
 else
@@ -90,7 +92,7 @@ else
 fi
 
 if PAPER_LIBDIR="$libdir" PAPER_LIBPATH="$libdir" \
-    ./paper compile tests/libs/extra.paper --library -o "$libdir/extra.o" \
+    "$PAPER_BIN" compile tests/libs/extra.paper --library -o "$libdir/extra.o" \
     >"$tmp/out" 2>"$tmp/err"; then
     pass=$((pass + 1))
 else
@@ -100,7 +102,7 @@ else
 fi
 
 if PAPER_LIBDIR="$libdir" PAPER_LIBPATH="$libdir" \
-    ./paper run tests/libs/consumer.paper \
+    "$PAPER_BIN" run tests/libs/consumer.paper \
     >"$tmp/out" 2>"$tmp/err" &&
     diff -u tests/libs/consumer.expect "$tmp/out" >"$tmp/diff"; then
     pass=$((pass + 1))
@@ -111,7 +113,7 @@ else
 fi
 
 if PAPER_LIBDIR="$libdir" PAPER_LIBPATH="$libdir" \
-    ./paper run tests/libs/consumer_extra.paper \
+    "$PAPER_BIN" run tests/libs/consumer_extra.paper \
     >"$tmp/out" 2>"$tmp/err" &&
     diff -u tests/libs/consumer_extra.expect "$tmp/out" >"$tmp/diff"; then
     pass=$((pass + 1))
@@ -122,7 +124,7 @@ else
 fi
 
 if PAPER_LIBDIR="$libdir" PAPER_LIBPATH="$libdir" \
-    ./paper check tests/libs/mathlib.paper --library \
+    "$PAPER_BIN" check tests/libs/mathlib.paper --library \
     >"$tmp/out" 2>"$tmp/err"; then
     pass=$((pass + 1))
 else
@@ -134,7 +136,7 @@ fi
 # C interoperability inside a library: the bridge is compiled into the object and
 # the <C_LIB> name is recorded in .paper_exports, so the consumer links -lm
 # without ever seeing the header.
-if PAPER_LIBDIR="$libdir" ./paper compile tests/libs/cmathlib.paper --library \
+if PAPER_LIBDIR="$libdir" "$PAPER_BIN" compile tests/libs/cmathlib.paper --library \
     >"$tmp/out" 2>"$tmp/err"; then
     pass=$((pass + 1))
 else
@@ -158,7 +160,7 @@ else
 fi
 
 if PAPER_LIBDIR="$libdir" PAPER_LIBPATH="$libdir" \
-    ./paper run tests/libs/cmath_consumer.paper \
+    "$PAPER_BIN" run tests/libs/cmath_consumer.paper \
     >"$tmp/out" 2>"$tmp/err" &&
     diff -u tests/libs/cmath_consumer.expect "$tmp/out" >"$tmp/diff"; then
     pass=$((pass + 1))
@@ -170,7 +172,7 @@ fi
 
 # Struct and method metadata: the consumer must be able to declare the imported
 # struct, touch its fields, call its methods and pass it to a `T*` parameter.
-if PAPER_LIBDIR="$libdir" ./paper compile tests/libs/structlib.paper --library \
+if PAPER_LIBDIR="$libdir" "$PAPER_BIN" compile tests/libs/structlib.paper --library \
     >"$tmp/out" 2>"$tmp/err"; then
     pass=$((pass + 1))
 else
@@ -201,7 +203,7 @@ else
 fi
 
 if PAPER_LIBDIR="$libdir" PAPER_LIBPATH="$libdir" \
-    ./paper run tests/libs/struct_consumer.paper \
+    "$PAPER_BIN" run tests/libs/struct_consumer.paper \
     >"$tmp/out" 2>"$tmp/err" &&
     diff -u tests/libs/struct_consumer.expect "$tmp/out" >"$tmp/diff"; then
     pass=$((pass + 1))
@@ -211,7 +213,7 @@ else
     fail=$((fail + 1))
 fi
 
-if ./paper compile tests/libs/bad_main.paper --library -o "$tmp/bad_main.o" \
+if "$PAPER_BIN" compile tests/libs/bad_main.paper --library -o "$tmp/bad_main.o" \
     >"$tmp/out" 2>"$tmp/err"; then
     echo "FAIL library main rejection: compiled successfully"
     fail=$((fail + 1))
@@ -223,7 +225,7 @@ else
     pass=$((pass + 1))
 fi
 
-if PAPER_LIBPATH="$libdir" ./paper check tests/libs/consumer_conflict.paper \
+if PAPER_LIBPATH="$libdir" "$PAPER_BIN" check tests/libs/consumer_conflict.paper \
     >"$tmp/out" 2>"$tmp/err"; then
     echo "FAIL library name conflict: compiled successfully"
     fail=$((fail + 1))
@@ -236,7 +238,7 @@ else
 fi
 
 if PAPER_LIBDIR="$tmp/no-libraries" PAPER_LIBPATH="" \
-    ./paper run tests/libs/consumer_missing.paper \
+    "$PAPER_BIN" run tests/libs/consumer_missing.paper \
     >"$tmp/out" 2>"$tmp/err"; then
     echo "FAIL missing library: compiled successfully"
     fail=$((fail + 1))
@@ -250,7 +252,7 @@ fi
 
 # The bundled math library is pure Paper: compile it into the temporary store
 # and check the results against the same values libm would produce.
-if PAPER_LIBDIR="$libdir" ./paper compile math/math.paper --library \
+if PAPER_LIBDIR="$libdir" "$PAPER_BIN" compile math/math.paper --library \
     >"$tmp/out" 2>"$tmp/err"; then
     pass=$((pass + 1))
 else
@@ -260,7 +262,7 @@ else
 fi
 
 if PAPER_LIBDIR="$libdir" PAPER_LIBPATH="$libdir" \
-    ./paper run tests/libs/math_consumer.paper \
+    "$PAPER_BIN" run tests/libs/math_consumer.paper \
     >"$tmp/out" 2>"$tmp/err" &&
     diff -u tests/libs/math_consumer.expect "$tmp/out" >"$tmp/diff"; then
     pass=$((pass + 1))
@@ -273,7 +275,7 @@ fi
 # The bundled StringMath library: a class API backed by small C helpers for the
 # two byte-level operations Paper cannot express on a `string*` (read a byte,
 # copy a range into a caller buffer).
-if PAPER_LIBDIR="$libdir" ./paper compile StringMath/StringMath.paper --library \
+if PAPER_LIBDIR="$libdir" "$PAPER_BIN" compile StringMath/StringMath.paper --library \
     >"$tmp/out" 2>"$tmp/err"; then
     pass=$((pass + 1))
 else
@@ -283,7 +285,7 @@ else
 fi
 
 if PAPER_LIBDIR="$libdir" PAPER_LIBPATH="$libdir" \
-    ./paper run tests/libs/stringmath_consumer.paper \
+    "$PAPER_BIN" run tests/libs/stringmath_consumer.paper \
     >"$tmp/out" 2>"$tmp/err" &&
     diff -u tests/libs/stringmath_consumer.expect "$tmp/out" >"$tmp/diff"; then
     pass=$((pass + 1))
@@ -295,7 +297,7 @@ fi
 
 # Feature library: exported compile-time constants, Vector<Struct> parameters,
 # bytes parameters/returns and self-referential struct fields through a .o.
-if PAPER_LIBDIR="$libdir" ./paper compile tests/libs/featurelib.paper --library \
+if PAPER_LIBDIR="$libdir" "$PAPER_BIN" compile tests/libs/featurelib.paper --library \
     >"$tmp/out" 2>"$tmp/err"; then
     pass=$((pass + 1))
 else
@@ -327,7 +329,7 @@ else
 fi
 
 if PAPER_LIBDIR="$libdir" PAPER_LIBPATH="$libdir" \
-    ./paper run tests/libs/feature_consumer.paper \
+    "$PAPER_BIN" run tests/libs/feature_consumer.paper \
     >"$tmp/out" 2>"$tmp/err" &&
     diff -u tests/libs/feature_consumer.expect "$tmp/out" >"$tmp/diff"; then
     pass=$((pass + 1))
@@ -344,9 +346,9 @@ runtime_dir="$tmp/runtime"
 mkdir -p "$runtime_dir"
 runtime_built=1
 for runtime_file in MainLib StdFileIO Rnd_O Vector; do
-    if ! PAPER_LIBDIR="$runtime_dir" ./paper compile "runtime/$runtime_file.paper" \
+    if ! PAPER_LIBDIR="$runtime_dir" "$PAPER_BIN" compile "runtime/$runtime_file.paper" \
         --library --runtime-symbols -o "$runtime_dir/$runtime_file.o" \
-        --c-include runtime >"$tmp/out" 2>"$tmp/err"; then
+        >"$tmp/out" 2>"$tmp/err"; then
         echo "FAIL Paper runtime build: $runtime_file"
         sed 's/^/    /' "$tmp/err"
         fail=$((fail + 1))
@@ -375,7 +377,7 @@ if [[ $runtime_built -eq 1 ]]; then
         source="tests/cases/$name.paper"
         expect="tests/cases/$name.expect"
         experr="tests/cases/$name.experr"
-        ./paper run "$source" --runtime "$runtime_dir/paper_runtime.o" \
+        "$PAPER_BIN" run "$source" --runtime "$runtime_dir/paper_runtime.o" \
             >"$tmp/out" 2>"$tmp/err"
         status=$?
         if [[ $status -ne 0 ]]; then
@@ -400,7 +402,7 @@ if [[ $runtime_built -eq 1 ]]; then
     done
 fi
 
-if ./paper build tests/cases/hello.paper -o "$tmp/hello" >"$tmp/out" 2>"$tmp/err"; then
+if "$PAPER_BIN" build tests/cases/hello.paper -o "$tmp/hello" >"$tmp/out" 2>"$tmp/err"; then
     output=$("$tmp/hello")
     if [[ "$output" == "hello, paper" ]]; then
         pass=$((pass + 1))
@@ -414,7 +416,7 @@ else
     fail=$((fail + 1))
 fi
 
-if ./paper asm tests/cases/hello.paper >"$tmp/hello.s" 2>"$tmp/err" &&
+if "$PAPER_BIN" asm tests/cases/hello.paper >"$tmp/hello.s" 2>"$tmp/err" &&
     grep -q "paper_fn_main\|^main:" "$tmp/hello.s" &&
     grep -q "call paper_print" "$tmp/hello.s"; then
     pass=$((pass + 1))

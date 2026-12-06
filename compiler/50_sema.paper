@@ -1,0 +1,1156 @@
+// Paper 2.0.0 compiler — semantic analysis: scopes, functions, imports,
+// struct layout, constants and the entry point.
+
+function<void> sema_error(Ctx: c, int: line, int: col, string: message) {
+    u_file_error(c.fileName, line, col, message);
+};
+
+function<void> sema_push_scope(Ctx: c) {
+    if (c.scopeCount >= c.scopes.length()) {
+        Scope scope;
+        c.scopes.append(scope);
+    } else {
+        Scope scope;
+        c.scopes[c.scopeCount] = scope;
+    }
+    c.scopeCount = c.scopeCount + 1;
+};
+
+function<void> sema_pop_scope(Ctx: c) {
+    if (c.scopeCount > 0) c.scopeCount = c.scopeCount - 1;
+};
+
+function<bool> sema_has_var(Ctx: c, string: name) {
+    int64 level = c.scopeCount - 1;
+    while (level >= 0) {
+        Scope scope = c.scopes[level];
+        int64 index = 0;
+        while (index < scope.vars.length()) {
+            if (scope.vars[index].name == name) return true;
+            index += 1;
+        };
+        level -= 1;
+    };
+    return false;
+};
+
+function<Var> sema_lookup_var(Ctx: c, string: name, int: line, int: col) {
+    int64 level = c.scopeCount - 1;
+    while (level >= 0) {
+        Scope scope = c.scopes[level];
+        int64 index = 0;
+        while (index < scope.vars.length()) {
+            if (scope.vars[index].name == name) return scope.vars[index];
+            index += 1;
+        };
+        level -= 1;
+    };
+    sema_error(c, line, col, "unknown variable '" + name + "'");
+    Var missing;
+    return missing;
+};
+
+function<Var> sema_declare_var(Ctx: c, string: name, Type: typ, int: line, int: col) {
+    if (c.scopeCount == 0) sema_push_scope(c);
+    Scope scope = c.scopes[c.scopeCount - 1];
+    int64 index = 0;
+    while (index < scope.vars.length()) {
+        if (scope.vars[index].name == name)
+            sema_error(c, line, col,
+                       "variable '" + name + "' is already declared in this scope");
+        index += 1;
+    };
+    Var var;
+    var.name = name;
+    var.typ = typ;
+    scope.vars.append(var);
+    return var;
+};
+
+function<bool> sema_has_seen(Vector<string>: seen, string: name) {
+    int64 index = 0;
+    while (index < seen.length()) {
+        if (seen[index] == name) return true;
+        index += 1;
+    };
+    return false;
+};
+
+function<Var> sema_make_param(string: name, Type: typ) {
+    Var var;
+    var.name = name;
+    var.typ = typ;
+    return var;
+};
+
+function<Func> sema_make_builtin(string: name, Type: ret, string: asmName) {
+    Func fn;
+    fn.name = name;
+    fn.ret = ret;
+    fn.asmName = asmName;
+    fn.mode = FN_BUILTIN;
+    fn.line = 1;
+    fn.col = 1;
+    return fn;
+};
+
+function<void> sema_add_builtin(Ctx: c, Func: fn) {
+    c.functionTable.append(fn);
+    c.program.functions.append(fn);
+};
+
+function<Func> sema_func_find(Ctx: c, string: name) {
+    int64 index = 0;
+    while (index < c.functionTable.length()) {
+        if (c.functionTable[index].name == name) return c.functionTable[index];
+        index += 1;
+    };
+    Func missing;
+    return missing;
+};
+
+function<StructDef> sema_struct_find(Ctx: c, string: name) {
+    int64 index = 0;
+    while (index < c.program.structs.length()) {
+        if (c.program.structs[index].name == name) return c.program.structs[index];
+        index += 1;
+    };
+    StructDef missing;
+    return missing;
+};
+
+function<ConstInfo> sema_const_find(Ctx: c, string: name) {
+    int64 index = 0;
+    while (index < c.constants.length()) {
+        if (c.constants[index].name == name) return c.constants[index];
+        index += 1;
+    };
+    ConstInfo missing;
+    return missing;
+};
+
+function<void> sema_install_mainlib(Ctx: c) {
+    Func fn = sema_make_builtin("print", type_dynamic(), "paper_print");
+    fn.params.append(sema_make_param("text", type_dynamic()));
+    sema_add_builtin(c, fn);
+
+    fn = sema_make_builtin("eprint", type_dynamic(), "paper_eprint");
+    fn.params.append(sema_make_param("text", type_dynamic()));
+    sema_add_builtin(c, fn);
+
+    fn = sema_make_builtin("input", type_void(), "paper_input");
+    fn.params.append(sema_make_param("buffer", type_pointer_to(type_string())));
+    sema_add_builtin(c, fn);
+
+    fn = sema_make_builtin("getch", type_void(), "paper_getch");
+    fn.params.append(sema_make_param("buffer", type_pointer_to(type_char())));
+    sema_add_builtin(c, fn);
+
+    fn = sema_make_builtin("alloc", type_string(), "paper_alloc");
+    fn.params.append(sema_make_param("bytes", type_int64()));
+    sema_add_builtin(c, fn);
+
+    fn = sema_make_builtin("strlen", type_int64(), "paper_strlen");
+    fn.params.append(sema_make_param("text", type_string()));
+    sema_add_builtin(c, fn);
+
+    fn = sema_make_builtin("parse_int", type_int64(), "paper_parse_int");
+    fn.params.append(sema_make_param("text", type_string()));
+    fn.params.append(sema_make_param("base", type_int64()));
+    sema_add_builtin(c, fn);
+
+    fn = sema_make_builtin("parse_float", type_float64(), "paper_parse_float");
+    fn.params.append(sema_make_param("text", type_string()));
+    sema_add_builtin(c, fn);
+
+    fn = sema_make_builtin("bytes_alloc", type_bytes(), "paper_bytes_alloc");
+    fn.params.append(sema_make_param("length", type_int64()));
+    sema_add_builtin(c, fn);
+
+    fn = sema_make_builtin("bytes_from_string", type_bytes(), "paper_bytes_from_string");
+    fn.params.append(sema_make_param("text", type_string()));
+    sema_add_builtin(c, fn);
+
+    fn = sema_make_builtin("bytes.length", type_int64(), "paper_bytes_length");
+    fn.params.append(sema_make_param("handle", type_bytes()));
+    sema_add_builtin(c, fn);
+
+    fn = sema_make_builtin("bytes.append_char", type_bytes(), "paper_bytes_append_char");
+    fn.params.append(sema_make_param("handle", type_bytes()));
+    fn.params.append(sema_make_param("value", type_char()));
+    sema_add_builtin(c, fn);
+
+    fn = sema_make_builtin("bytes.append_string", type_bytes(), "paper_bytes_append_string");
+    fn.params.append(sema_make_param("handle", type_bytes()));
+    fn.params.append(sema_make_param("text", type_string()));
+    sema_add_builtin(c, fn);
+
+    fn = sema_make_builtin("bytes.append_bytes", type_bytes(), "paper_bytes_append_bytes");
+    fn.params.append(sema_make_param("handle", type_bytes()));
+    fn.params.append(sema_make_param("other", type_bytes()));
+    sema_add_builtin(c, fn);
+
+    fn = sema_make_builtin("bytes.append_int", type_bytes(), "paper_bytes_append_int");
+    fn.params.append(sema_make_param("handle", type_bytes()));
+    fn.params.append(sema_make_param("value", type_int64()));
+    fn.params.append(sema_make_param("base", type_int64()));
+    sema_add_builtin(c, fn);
+
+    fn = sema_make_builtin("bytes.to_string", type_string(), "paper_bytes_to_string");
+    fn.params.append(sema_make_param("handle", type_bytes()));
+    sema_add_builtin(c, fn);
+
+    fn = sema_make_builtin("bytes.equals", type_bool(), "paper_bytes_equals");
+    fn.params.append(sema_make_param("handle", type_bytes()));
+    fn.params.append(sema_make_param("text", type_string()));
+    sema_add_builtin(c, fn);
+};
+
+function<void> sema_install_stdfile(Ctx: c) {
+    Func fn = sema_make_builtin("file.open", type_file(), "paper_file_open");
+    fn.params.append(sema_make_param("name", type_string()));
+    sema_add_builtin(c, fn);
+
+    fn = sema_make_builtin("file.append", type_file(), "paper_file_append");
+    fn.params.append(sema_make_param("handle", type_file()));
+    fn.params.append(sema_make_param("text", type_dynamic()));
+    sema_add_builtin(c, fn);
+
+    fn = sema_make_builtin("file.write", type_file(), "paper_file_write");
+    fn.params.append(sema_make_param("handle", type_file()));
+    fn.params.append(sema_make_param("text", type_dynamic()));
+    sema_add_builtin(c, fn);
+
+    fn = sema_make_builtin("file.read", type_int64(), "paper_file_read");
+    fn.params.append(sema_make_param("handle", type_file()));
+    fn.params.append(sema_make_param("buffer", type_pointer_to(type_dynamic())));
+    sema_add_builtin(c, fn);
+
+    fn = sema_make_builtin("file.size", type_int64(), "paper_file_size");
+    fn.params.append(sema_make_param("handle", type_file()));
+    sema_add_builtin(c, fn);
+
+    fn = sema_make_builtin("file.read_at", type_bytes(), "paper_file_read_at");
+    fn.params.append(sema_make_param("handle", type_file()));
+    fn.params.append(sema_make_param("offset", type_int64()));
+    fn.params.append(sema_make_param("length", type_int64()));
+    sema_add_builtin(c, fn);
+
+    fn = sema_make_builtin("file.write_bytes", type_file(), "paper_file_write_bytes");
+    fn.params.append(sema_make_param("handle", type_file()));
+    fn.params.append(sema_make_param("data", type_bytes()));
+    sema_add_builtin(c, fn);
+
+    fn = sema_make_builtin("file.append_bytes", type_file(), "paper_file_append_bytes");
+    fn.params.append(sema_make_param("handle", type_file()));
+    fn.params.append(sema_make_param("data", type_bytes()));
+    sema_add_builtin(c, fn);
+};
+
+function<void> sema_install_sys(Ctx: c) {
+    Func fn = sema_make_builtin("sys.run", type_int64(), "paper_sys_run");
+    fn.params.append(sema_make_param("command", type_string()));
+    sema_add_builtin(c, fn);
+
+    fn = sema_make_builtin("sys.run_capture", type_int64(), "paper_sys_run_capture");
+    fn.params.append(sema_make_param("command", type_string()));
+    fn.params.append(sema_make_param("output", type_bytes()));
+    sema_add_builtin(c, fn);
+
+    fn = sema_make_builtin("sys.env", type_string(), "paper_sys_env");
+    fn.params.append(sema_make_param("name", type_string()));
+    sema_add_builtin(c, fn);
+};
+
+function<void> sema_install_rnd(Ctx: c) {
+    Func fn = sema_make_builtin("rnd", type_dynamic(), "paper_rnd");
+    fn.params.append(sema_make_param("min", type_dynamic()));
+    fn.params.append(sema_make_param("max", type_dynamic()));
+    fn.params.append(sema_make_param("buffer", type_pointer_to(type_dynamic())));
+    sema_add_builtin(c, fn);
+};
+
+function<void> sema_install_builtins(Ctx: c) {
+    if (c.runtimeSymbols == 1) return;
+    if (c.hasMainLib == 1) sema_install_mainlib(c);
+    if (c.hasStdFile == 1) sema_install_stdfile(c);
+    if (c.hasRnd == 1) sema_install_rnd(c);
+    if (c.hasSys == 1) sema_install_sys(c);
+};
+
+function<int> sema_decode_hex(string: text, bytes: out) {
+    if (text == "" || text == "-") return 1;
+    bytes data = bytes_from_string(text);
+    int64 size = data.length();
+    if (size % 2 != 0) return 0;
+    int64 index = 0;
+    while (index < size) {
+        int high = u_hex_value(u_byte(data, index));
+        int low = u_hex_value(u_byte(data, index + 1));
+        if (high < 0 || low < 0) return 0;
+        out.append_char(char: (high * 16 + low));
+        index += 2;
+    };
+    return 1;
+};
+
+function<string> sema_encode_hex(string: text) {
+    bytes data = bytes_from_string(text);
+    if (data.length() == 0) return "-";
+    bytes out = bytes_alloc(0);
+    int64 index = 0;
+    while (index < data.length()) {
+        int value = u_byte(data, index);
+        int high = value / 16;
+        int low = value % 16;
+        if (high < 10) out.append_char(char: (48 + high));
+        else out.append_char(char: (87 + high));
+        if (low < 10) out.append_char(char: (48 + low));
+        else out.append_char(char: (87 + low));
+        index += 1;
+    };
+    return out.to_string();
+};
+
+function<DecResult> sema_parse_decimal(string: text) {
+    DecResult result;
+    result.ok = 1;
+    result.value = 0;
+    bytes data = bytes_from_string(text);
+    int64 size = data.length();
+    int64 index = 0;
+    int negative = 0;
+    if (index < size) {
+        int ch = u_byte(data, index);
+        if (ch == 43 || ch == 45) {
+            negative = ch == 45;
+            index += 1;
+        }
+    }
+    if (index >= size) {
+        result.ok = 0;
+        return result;
+    }
+    int64 value = 0;
+    while (index < size) {
+        int digit = u_hex_value(u_byte(data, index));
+        if (digit < 0 || digit > 9) {
+            result.ok = 0;
+            return result;
+        }
+        if (value > (0x7FFFFFFFFFFFFFFF - digit) / 10) {
+            result.ok = 0;
+            return result;
+        }
+        value = value * 10 + digit;
+        index += 1;
+    };
+    if (negative == 1) value = -value;
+    result.value = value;
+    return result;
+};
+
+function<ConstInfo> sema_eval_const(Ctx: c, Node: expr) {
+    ConstInfo value;
+    if (expr.kind == N_INTLIT) {
+        value.ckind = C_INT;
+        value.i = expr.ival;
+        return value;
+    }
+    if (expr.kind == N_FLOATLIT) {
+        value.ckind = C_DOUBLE;
+        value.d = expr.fval;
+        return value;
+    }
+    if (expr.kind == N_BOOLLIT) {
+        value.ckind = C_BOOL;
+        if (expr.bval == 1) value.i = 1;
+        return value;
+    }
+    if (expr.kind == N_CHARLIT) {
+        value.ckind = C_INT;
+        value.i = expr.ival;
+        return value;
+    }
+    if (expr.kind == N_STRINGLIT) {
+        value.ckind = C_STRING;
+        value.s = expr.s;
+        return value;
+    }
+    if (expr.kind == N_VAR) {
+        ConstInfo found = sema_const_find(c, expr.s);
+        if (found.ckind == 0)
+            sema_error(c, expr.line, expr.col,
+                       "unknown constant '" + expr.s +
+                           "' (constants are evaluated in declaration order)");
+        return found;
+    }
+    if (expr.kind == N_UNARY) {
+        ConstInfo operand = sema_eval_const(c, expr.a);
+        if (expr.s == "+") return operand;
+        if (expr.s == "-") {
+            if (operand.ckind == C_DOUBLE) {
+                operand.d = -operand.d;
+                return operand;
+            }
+            if (operand.ckind == C_INT || operand.ckind == C_BOOL) {
+                operand.ckind = C_INT;
+                operand.i = -operand.i;
+                return operand;
+            }
+            sema_error(c, expr.line, expr.col,
+                       "operator '-' requires a numeric constant");
+        }
+        if (expr.s == "~") {
+            if (operand.ckind != C_INT)
+                sema_error(c, expr.line, expr.col,
+                           "operator '~' requires an integer constant");
+            operand.i = ~operand.i;
+            return operand;
+        }
+        if (expr.s == "!") {
+            if (operand.ckind != C_BOOL)
+                sema_error(c, expr.line, expr.col,
+                           "operator '!' requires a bool constant");
+            if (operand.i != 0) operand.i = 0;
+            else operand.i = 1;
+            return operand;
+        }
+        sema_error(c, expr.line, expr.col,
+                   "unknown unary operator in constant expression");
+    }
+    if (expr.kind == N_BINARY) {
+        ConstInfo a = sema_eval_const(c, expr.a);
+        ConstInfo b = sema_eval_const(c, expr.b);
+        ConstInfo result;
+        result.ckind = C_BOOL;
+        if (expr.s == "&&" || expr.s == "||") {
+            if (a.ckind != C_BOOL || b.ckind != C_BOOL)
+                sema_error(c, expr.line, expr.col,
+                           "operator '" + expr.s + "' requires bool constants");
+            if (expr.s == "&&") {
+                if (a.i != 0 && b.i != 0) result.i = 1;
+            } else {
+                if (a.i != 0 || b.i != 0) result.i = 1;
+            }
+            return result;
+        }
+        int numericA = a.ckind == C_INT || a.ckind == C_DOUBLE || a.ckind == C_BOOL;
+        int numericB = b.ckind == C_INT || b.ckind == C_DOUBLE || b.ckind == C_BOOL;
+        int bothDouble = a.ckind == C_DOUBLE || b.ckind == C_DOUBLE;
+        if (expr.s == "==" || expr.s == "!=" || expr.s == "<" || expr.s == ">" ||
+            expr.s == "<=" || expr.s == ">=") {
+            int comparison = 0;
+            if (numericA == 1 && numericB == 1) {
+                double left = 0.0;
+                double right = 0.0;
+                if (a.ckind == C_DOUBLE) left = a.d;
+                else left = double: a.i;
+                if (b.ckind == C_DOUBLE) right = b.d;
+                else right = double: b.i;
+                if (left < right) comparison = -1;
+                else if (left > right) comparison = 1;
+            } else if (a.ckind == C_STRING && b.ckind == C_STRING) {
+                int order = u_str_cmp(a.s, b.s);
+                if (order < 0) comparison = -1;
+                else if (order > 0) comparison = 1;
+            } else {
+                sema_error(c, expr.line, expr.col,
+                           "comparison needs matching constant types");
+            }
+            if (expr.s == "==") { if (comparison == 0) result.i = 1; return result; }
+            if (expr.s == "!=") { if (comparison != 0) result.i = 1; return result; }
+            if (expr.s == "<") { if (comparison < 0) result.i = 1; return result; }
+            if (expr.s == ">") { if (comparison > 0) result.i = 1; return result; }
+            if (expr.s == "<=") { if (comparison <= 0) result.i = 1; return result; }
+            if (comparison >= 0) result.i = 1;
+            return result;
+        }
+        if (expr.s == "+" && a.ckind == C_STRING && b.ckind == C_STRING) {
+            result.ckind = C_STRING;
+            result.s = a.s + b.s;
+            return result;
+        }
+        if (numericA == 0 || numericB == 0)
+            sema_error(c, expr.line, expr.col,
+                       "operator '" + expr.s + "' requires numeric constants");
+        if (bothDouble == 1) {
+            double left = 0.0;
+            double right = 0.0;
+            if (a.ckind == C_DOUBLE) left = a.d;
+            else left = double: a.i;
+            if (b.ckind == C_DOUBLE) right = b.d;
+            else right = double: b.i;
+            result.ckind = C_DOUBLE;
+            if (expr.s == "+") result.d = left + right;
+            else if (expr.s == "-") result.d = left - right;
+            else if (expr.s == "*") result.d = left * right;
+            else if (expr.s == "/") {
+                if (right == 0.0) sema_error(c, expr.line, expr.col, "division by zero");
+                result.d = left / right;
+            } else {
+                sema_error(c, expr.line, expr.col,
+                           "operator '" + expr.s +
+                               "' is not defined for double constants");
+            }
+            return result;
+        }
+        result.ckind = C_INT;
+        if (expr.s == "+") result.i = a.i + b.i;
+        else if (expr.s == "-") result.i = a.i - b.i;
+        else if (expr.s == "*") result.i = a.i * b.i;
+        else if (expr.s == "/") {
+            if (b.i == 0) sema_error(c, expr.line, expr.col, "division by zero");
+            result.i = a.i / b.i;
+        } else if (expr.s == "%") {
+            if (b.i == 0) sema_error(c, expr.line, expr.col, "division by zero");
+            result.i = a.i % b.i;
+        } else {
+            sema_error(c, expr.line, expr.col,
+                       "operator '" + expr.s +
+                           "' is not defined for integer constants");
+        }
+        return result;
+    }
+    if (expr.kind == N_CAST) {
+        ConstInfo operand = sema_eval_const(c, expr.a);
+        Type target = expr.castType;
+        if (target.kind == T_BOOL) {
+            ConstInfo result;
+            result.ckind = C_BOOL;
+            if (operand.ckind == C_DOUBLE) {
+                if (operand.d != 0.0) result.i = 1;
+            } else {
+                if (operand.i != 0) result.i = 1;
+            }
+            return result;
+        }
+        if (type_is_integer(target) == 1) {
+            int64 number = 0;
+            if (operand.ckind == C_DOUBLE) number = int64: operand.d;
+            else number = operand.i;
+            ConstInfo result;
+            result.ckind = C_INT;
+            if (target.kind == T_CHAR) {
+                result.i = u_wrap_int(number, 8);
+            } else {
+                result.i = u_wrap_int(number, type_size(target) * 8);
+            }
+            return result;
+        }
+        if (target.kind == T_FLOAT32 || target.kind == T_FLOAT64) {
+            ConstInfo result;
+            result.ckind = C_DOUBLE;
+            if (operand.ckind == C_DOUBLE) result.d = operand.d;
+            else result.d = double: operand.i;
+            return result;
+        }
+        sema_error(c, expr.line, expr.col,
+                   "cannot cast a constant expression to '" + type_name_of(target) + "'");
+    }
+    sema_error(c, expr.line, expr.col,
+               "constant initializer must be a literal or constant expression");
+    return value;
+};
+
+function<ConstInfo> sema_convert_const(Ctx: c, ConstInfo: value, Type: target,
+                                       int: line, int: col, string: name) {
+    ConstInfo result;
+    result.name = name;
+    result.typ = target;
+    if (target.kind == T_BOOL) {
+        if (value.ckind != C_BOOL)
+            sema_error(c, line, col,
+                       "constant '" + name + "': initializer must be a bool constant");
+        result.ckind = C_BOOL;
+        result.i = value.i;
+        return result;
+    }
+    if (target.kind == T_CHAR) {
+        if (value.ckind != C_INT)
+            sema_error(c, line, col,
+                       "constant '" + name + "': initializer must be an integer constant");
+        if (value.i < -128 || value.i > 255)
+            sema_error(c, line, col,
+                       "constant '" + name + "': value does not fit in char");
+        result.ckind = C_INT;
+        result.i = value.i;
+        return result;
+    }
+    if (target.kind == T_INT8 || target.kind == T_INT16 || target.kind == T_INT32 ||
+        target.kind == T_INT64) {
+        if (value.ckind != C_INT)
+            sema_error(c, line, col,
+                       "constant '" + name + "': initializer must be an integer constant");
+        int bits = type_size(target) * 8;
+        if (bits < 64) {
+            int64 minimum = -(1 << (bits - 1));
+            int64 maximum = (1 << (bits - 1)) - 1;
+            if (value.i < minimum || value.i > maximum)
+                sema_error(c, line, col,
+                           "constant '" + name + "': value does not fit in " +
+                               type_name_of(target));
+        }
+        result.ckind = C_INT;
+        result.i = value.i;
+        return result;
+    }
+    if (target.kind == T_FLOAT64) {
+        if (value.ckind == C_INT) {
+            result.ckind = C_DOUBLE;
+            result.d = double: value.i;
+            return result;
+        }
+        if (value.ckind != C_DOUBLE)
+            sema_error(c, line, col,
+                       "constant '" + name + "': initializer must be numeric");
+        result.ckind = C_DOUBLE;
+        result.d = value.d;
+        return result;
+    }
+    if (target.kind == T_STRING) {
+        if (value.ckind != C_STRING)
+            sema_error(c, line, col,
+                       "constant '" + name + "': initializer must be a string literal");
+        result.ckind = C_STRING;
+        result.s = value.s;
+        return result;
+    }
+    sema_error(c, line, col,
+               "constant '" + name + "': unsupported constant type '" +
+                   type_name_of(target) + "'");
+    return result;
+};
+
+function<Node> sema_constant_expr(Ctx: c, ConstInfo: constant, int: line, int: col) {
+    Node expr;
+    if (constant.typ.kind == T_BOOL) {
+        expr.kind = N_BOOLLIT;
+        expr.bval = constant.i != 0;
+    } else if (constant.typ.kind == T_STRING) {
+        expr.kind = N_STRINGLIT;
+        expr.s = constant.s;
+    } else if (constant.typ.kind == T_FLOAT64) {
+        expr.kind = N_FLOATLIT;
+        expr.fval = constant.d;
+    } else if (constant.typ.kind == T_CHAR) {
+        expr.kind = N_CHARLIT;
+        expr.ival = constant.i;
+    } else {
+        expr.kind = N_INTLIT;
+        expr.ival = constant.i;
+    }
+    expr.line = line;
+    expr.col = col;
+    expr.typ = constant.typ;
+    return expr;
+};
+
+function<void> sema_resolve_constants(Ctx: c) {
+    if (c.program.consts.length() == 0) return;
+    Vector<string> seen;
+    int64 index = 0;
+    while (index < c.program.consts.length()) {
+        Node decl = c.program.consts[index];
+        Type typ = decl.declType;
+        int allowed = 0;
+        if (typ.kind == T_BOOL || typ.kind == T_CHAR || typ.kind == T_INT8 ||
+            typ.kind == T_INT16 || typ.kind == T_INT32 || typ.kind == T_INT64 ||
+            typ.kind == T_FLOAT64 || typ.kind == T_STRING)
+            allowed = 1;
+        if (allowed == 0)
+            sema_error(c, decl.line, decl.col,
+                       "constant '" + decl.s + "' cannot have type '" +
+                           type_name_of(typ) + "'");
+        if (sema_has_seen(seen, decl.s) == 1)
+            sema_error(c, decl.line, decl.col, "duplicate constant '" + decl.s + "'");
+        seen.append(decl.s);
+        if (sema_const_find(c, decl.s).ckind != 0)
+            sema_error(c, decl.line, decl.col,
+                       "constant '" + decl.s + "' conflicts with an existing constant");
+        if (sema_func_find(c, decl.s).name != "")
+            sema_error(c, decl.line, decl.col,
+                       "constant '" + decl.s + "' conflicts with a function");
+        int64 fnIndex = 0;
+        while (fnIndex < c.program.functions.length()) {
+            Func fn = c.program.functions[fnIndex];
+            if (fn.isMethod == 0 && fn.name == decl.s)
+                sema_error(c, decl.line, decl.col,
+                           "constant '" + decl.s + "' conflicts with a function");
+            fnIndex += 1;
+        };
+
+        ConstInfo raw = sema_eval_const(c, decl.a);
+        ConstInfo converted =
+            sema_convert_const(c, raw, typ, decl.line, decl.col, decl.s);
+        if (typ.kind == T_STRING) decl.s2 = sema_encode_hex(converted.s);
+        else if (typ.kind == T_FLOAT64) decl.s2 = u_hex64(u_f64_bits(converted.d));
+        else decl.s2 = u_itoa(converted.i);
+        c.program.consts[index] = decl;
+        ConstInfo stored;
+        stored.name = decl.s;
+        stored.typ = typ;
+        stored.ckind = converted.ckind;
+        stored.i = converted.i;
+        stored.d = converted.d;
+        stored.s = converted.s;
+        c.constants.append(stored);
+        index += 1;
+    };
+};
+
+function<void> sema_validate_type_use(Ctx: c, Type: typ, int: line, int: col) {
+    if (typ.kind == T_FILE && c.hasStdFile == 0)
+        sema_error(c, line, col, "type 'file' requires <IMPORT>StdFileIO<IMPORT>");
+    if (typ.kind == T_BYTES && c.hasMainLib == 0)
+        sema_error(c, line, col, "type 'bytes' requires <IMPORT>MainLib<IMPORT>");
+    if (typ.kind == T_VECTOR) {
+        if (c.hasVector == 0)
+            sema_error(c, line, col, "type 'Vector' requires <IMPORT>Vector<IMPORT>");
+        if (typ.elem.kind == T_VOID)
+            sema_error(c, line, col, "Vector element type cannot be void");
+        int elementSize = type_size(typ.elem);
+        if (elementSize < 1 || elementSize > 16)
+            sema_error(c, line, col,
+                       "Vector element type '" + type_name_of(typ.elem) +
+                           "' must occupy 1 to 16 bytes");
+        sema_validate_type_use(c, typ.elem, line, col);
+    }
+    if (typ.kind == T_POINTER) sema_validate_type_use(c, typ.pointee, line, col);
+    if (typ.kind == T_STRUCT) {
+        if (sema_struct_find(c, typ.name).name == "")
+            sema_error(c, line, col, "unknown type '" + typ.name + "'");
+    }
+};
+
+function<bool> sema_inside_owner(Ctx: c, string: owner) {
+    if (c.currentFn.isMethod == 0) return false;
+    return c.currentFn.owner == owner;
+};
+
+function<void> sema_layout_struct(Ctx: c, StructDef: info, int: line, int: col) {
+    int64 stateIndex = 0;
+    int foundState = 0;
+    while (stateIndex < c.layoutStates.length()) {
+        if (c.layoutStates[stateIndex].name == info.name) {
+            foundState = 1;
+            break;
+        }
+        stateIndex += 1;
+    };
+    if (foundState == 1) return;
+    LayoutState state;
+    state.name = info.name;
+    state.state = 1;
+    c.layoutStates.append(state);
+
+    int offset = 0;
+    int64 index = 0;
+    while (index < info.fields.length()) {
+        Field field = info.fields[index];
+        Type typ = field.typ;
+        if (typ.kind == T_VOID)
+            sema_error(c, field.line, field.col,
+                       "field '" + field.name + "' cannot have type void");
+        if (typ.kind == T_STRUCT) {
+            StructDef nested = sema_struct_find(c, typ.name);
+            if (nested.name == "")
+                sema_error(c, field.line, field.col, "unknown type '" + typ.name + "'");
+            if (nested.isImported == 0)
+                sema_layout_struct(c, nested, field.line, field.col);
+        }
+        if (typ.kind == T_FILE && c.hasStdFile == 0)
+            sema_error(c, field.line, field.col,
+                       "type 'file' requires <IMPORT>StdFileIO<IMPORT>");
+        if (typ.kind == T_VECTOR && c.hasVector == 0)
+            sema_error(c, field.line, field.col,
+                       "type 'Vector' requires <IMPORT>Vector<IMPORT>");
+        field.offset = offset;
+        if (typ.kind == T_DYNAMIC) offset += 16;
+        else offset += 8;
+        info.fields[index] = field;
+        index += 1;
+    };
+    if (offset == 0) info.size = 8;
+    else info.size = offset;
+    Type interned = type_struct(c, info.name);
+    interned.size = info.size;
+    int64 update = 0;
+    while (update < c.program.structs.length()) {
+        if (c.program.structs[update].name == info.name) {
+            c.program.structs[update] = info;
+            break;
+        }
+        update += 1;
+    };
+    stateIndex = 0;
+    while (stateIndex < c.layoutStates.length()) {
+        if (c.layoutStates[stateIndex].name == info.name) {
+            c.layoutStates[stateIndex].state = 2;
+            break;
+        }
+        stateIndex += 1;
+    };
+};
+
+function<void> sema_register_structs(Ctx: c) {
+    int64 index = 0;
+    while (index < c.program.structs.length()) {
+        StructDef info = c.program.structs[index];
+        if (info.isImported == 0) {
+            Type interned = type_struct(c, info.name);
+            interned.isClass = info.isClass;
+        }
+        index += 1;
+    };
+    index = 0;
+    while (index < c.program.structs.length()) {
+        StructDef info = c.program.structs[index];
+        if (info.isImported == 0) sema_layout_struct(c, info, info.line, info.col);
+        index += 1;
+    };
+    index = 0;
+    while (index < c.program.functions.length()) {
+        Func fn = c.program.functions[index];
+        if (fn.isMethod == 0) {
+            index += 1;
+            continue;
+        }
+        if (fn.mode == FN_BUILTIN) {
+            index += 1;
+            continue;
+        }
+        StructDef owner = sema_struct_find(c, fn.owner);
+        if (owner.name == "")
+            sema_error(c, fn.line, fn.col,
+                       "method '" + fn.name + "' has no enclosing struct '" + fn.owner +
+                           "'");
+        if (fn.body.kind != N_BLOCK)
+            sema_error(c, fn.line, fn.col, "method '" + fn.name + "' needs a body");
+        if (fn.name == "main")
+            sema_error(c, fn.line, fn.col, "'main' cannot be a method");
+        if (fn.isC == 1)
+            sema_error(c, fn.line, fn.col,
+                       "methods cannot be C functions in the current version");
+        int64 m = 0;
+        while (m < owner.methods.length()) {
+            if (owner.methods[m].name == fn.name)
+                sema_error(c, fn.line, fn.col,
+                           "duplicate method '" + fn.name + "' in '" + fn.owner + "'");
+            m += 1;
+        };
+        Vector<Var> rebuilt;
+        rebuilt.append(sema_make_param("this", type_pointer_to(type_struct(c, fn.owner))));
+        m = 0;
+        while (m < fn.params.length()) {
+            rebuilt.append(fn.params[m]);
+            m += 1;
+        };
+        fn.params = rebuilt;
+        owner.methods.append(fn);
+        index += 1;
+    };
+};
+
+function<void> sema_resolve_field_defaults(Ctx: c) {
+    c.currentFn = sema_make_builtin("", type_void(), "");
+    c.hasCurrentFunction = 0;
+    c.scopeCount = 0;
+    int64 structIndex = 0;
+    while (structIndex < c.program.structs.length()) {
+        StructDef info = c.program.structs[structIndex];
+        int64 index = 0;
+        while (index < info.fields.length()) {
+            Field field = info.fields[index];
+            if (field.init.kind != 0) {
+                Node resolved = sema_resolve_expr(c, field.init);
+                field.init = sema_coerce(c, resolved, field.typ, 0,
+                                         "default value of field '" + field.name + "'");
+                info.fields[index] = field;
+            }
+            index += 1;
+        };
+        c.program.structs[structIndex] = info;
+        structIndex += 1;
+    };
+};
+
+function<void> sema_register_functions(Ctx: c) {
+    int64 index = 0;
+    while (index < c.program.functions.length()) {
+        Func fn = c.program.functions[index];
+        if (fn.mode == FN_BUILTIN) {
+            index += 1;
+            continue;
+        }
+        if (fn.isMethod == 1) {
+            fn.asmName = "paper_m_" + fn.owner + "_" + fn.name;
+            c.program.functions[index] = fn;
+            index += 1;
+            continue;
+        }
+        Func existing = sema_func_find(c, fn.name);
+        if (existing.name != "") {
+            string message = "duplicate function '" + fn.name + "'";
+            if (existing.mode == FN_BUILTIN)
+                message = message + " (conflicts with an imported or runtime library function)";
+            sema_error(c, fn.line, fn.col, message);
+        }
+        if (sema_const_find(c, fn.name).ckind != 0)
+            sema_error(c, fn.line, fn.col,
+                       "function '" + fn.name + "' conflicts with a constant");
+        if (fn.isC == 1) {
+            if (fn.name == "main")
+                sema_error(c, fn.line, fn.col,
+                           "'main' cannot be a C function; main needs a Paper body");
+            if (sema_is_c_type(fn.ret) == 0)
+                sema_error(c, fn.line, fn.col,
+                           "C function '" + fn.name + "' cannot return type '" +
+                               type_name_of(fn.ret) + "'");
+            if (fn.hasCBody == 0 && c.program.cImports.length() == 0)
+                sema_error(c, fn.line, fn.col,
+                           "external C declaration '" + fn.name +
+                               "' needs a <C_IMPORT> header with its prototype");
+            Vector<string> seen;
+            int64 p = 0;
+            while (p < fn.params.length()) {
+                Var param = fn.params[p];
+                if (sema_has_seen(seen, param.name) == 1)
+                    sema_error(c, fn.line, fn.col,
+                               "duplicate C parameter '" + param.name + "'");
+                seen.append(param.name);
+                if (param.typ.kind == T_VOID)
+                    sema_error(c, fn.line, fn.col,
+                               "C parameter '" + param.name + "' cannot be void");
+                if (sema_is_c_type(param.typ) == 0)
+                    sema_error(c, fn.line, fn.col,
+                               "C parameter '" + param.name + "' cannot use type '" +
+                                   type_name_of(param.typ) + "'");
+                p += 1;
+            };
+            fn.asmName = sema_c_wrapper_name(c.cPrefix, fn.name);
+            c.functionTable.append(fn);
+            c.program.functions[index] = fn;
+            index += 1;
+            continue;
+        }
+        if (fn.name == "main") fn.asmName = "paper_main";
+        else if (c.runtimeSymbols == 1) fn.asmName = "paper_" + fn.name;
+        else fn.asmName = "paper_fn_" + fn.name;
+        c.functionTable.append(fn);
+        c.program.functions[index] = fn;
+        index += 1;
+    };
+};
+
+function<void> sema_check_entry_point(Ctx: c) {
+    Func mainFn = sema_func_find(c, "main");
+    if (mainFn.name != "" && mainFn.mode == FN_BUILTIN) mainFn.name = "";
+    if (c.libraryMode == 1) {
+        if (mainFn.name != "")
+            sema_error(c, mainFn.line, mainFn.col,
+                       "'main' is not allowed in a library; libraries export " +
+                       "functions only");
+        return;
+    }
+    if (mainFn.name == "") {
+        u_file_error(c.fileName, 1, 1,
+                     "program has no entry point: define function<int> main(...)");
+    }
+    if (mainFn.isC == 1)
+        sema_error(c, mainFn.line, mainFn.col,
+                   "'main' cannot be a C function; main needs a Paper body");
+    int isReturnOk = 0;
+    if (mainFn.ret.kind == T_VOID || type_is_integer(mainFn.ret) == 1) isReturnOk = 1;
+    if (isReturnOk == 0)
+        sema_error(c, mainFn.line, mainFn.col,
+                   "'main' must return void or an integer type");
+    if (mainFn.params.length() > 2)
+        sema_error(c, mainFn.line, mainFn.col,
+                   "'main' takes at most 2 parameters (argc, argv)");
+    if (mainFn.params.length() > 0) {
+        Type first = mainFn.params[0].typ;
+        int isArgc = type_is_integer(first) == 1 && first.kind != T_BOOL &&
+                     first.kind != T_CHAR;
+        if (isArgc == 0)
+            sema_error(c, mainFn.line, mainFn.col,
+                       "first parameter of 'main' must be an integer 'argc', got '" +
+                           type_name_of(first) + "'");
+    }
+    if (mainFn.params.length() == 2) {
+        Type second = mainFn.params[1].typ;
+        int isArgvVector = second.kind == T_VECTOR && second.elem.kind == T_STRING;
+        int isArgvRaw = second.kind == T_POINTER && second.pointee.kind == T_STRING;
+        if (isArgvVector == 0 && isArgvRaw == 0)
+            sema_error(c, mainFn.line, mainFn.col,
+                       "second parameter of 'main' must be Vector<string> argv or " +
+                       "string* argv, got '" + type_name_of(second) + "'");
+    }
+};
+
+function<void> sema_resolve_function(Ctx: c, Func: fn) {
+    c.currentFn = fn;
+    c.hasCurrentFunction = 1;
+    c.loopDepth = 0;
+    sema_validate_type_use(c, fn.ret, fn.line, fn.col);
+    sema_push_scope(c);
+    Vector<string> seen;
+    int64 index = 0;
+    while (index < fn.params.length()) {
+        Var param = fn.params[index];
+        if (param.typ.kind == T_VOID)
+            sema_error(c, fn.line, fn.col,
+                       "parameter '" + param.name + "' cannot have type void");
+        if (sema_has_seen(seen, param.name) == 1)
+            sema_error(c, fn.line, fn.col, "duplicate parameter '" + param.name + "'");
+        seen.append(param.name);
+        sema_validate_type_use(c, param.typ, fn.line, fn.col);
+        param = sema_declare_var(c, param.name, param.typ, fn.line, fn.col);
+        fn.params[index] = param;
+        index += 1;
+    };
+    sema_resolve_block(c, fn.body, 0);
+    sema_pop_scope(c);
+    c.currentFn = sema_make_builtin("", type_void(), "");
+    c.hasCurrentFunction = 0;
+};
+
+function<void> sema_resolve_block(Ctx: c, Node: block, int: createScope) {
+    if (createScope == 1) sema_push_scope(c);
+    int64 index = 0;
+    while (index < block.kids.length()) {
+        sema_resolve_stmt(c, block.kids[index]);
+        index += 1;
+    };
+    if (createScope == 1) sema_pop_scope(c);
+};
+
+function<void> sema_resolve_stmt(Ctx: c, Node: stmt) {
+    if (stmt.kind == N_VARDECL) {
+        if (stmt.declType.kind == T_VOID)
+            sema_error(c, stmt.line, stmt.col,
+                       "variable '" + stmt.s + "' cannot have type void");
+        sema_validate_type_use(c, stmt.declType, stmt.line, stmt.col);
+        if (stmt.declType.kind == T_DYNAMIC && stmt.flags == F_NONE)
+            sema_error(c, stmt.line, stmt.col,
+                       "dynamic variable '" + stmt.s + "' needs an initializer");
+        if ((stmt.flags & F_HAS_INIT) != 0) {
+            Node init = sema_resolve_expr(c, stmt.a);
+            init = sema_coerce(c, init, stmt.declType, 0,
+                               "initializer of '" + stmt.s + "'");
+            stmt.a = init;
+        }
+        Var symbol = sema_declare_var(c, stmt.s, stmt.declType, stmt.line, stmt.col);
+        stmt.var = symbol;
+        return;
+    }
+    if (stmt.kind == N_EXPRSTMT) {
+        stmt.a = sema_resolve_expr(c, stmt.a);
+        return;
+    }
+    if (stmt.kind == N_IF) {
+        Node cond = sema_resolve_expr(c, stmt.a);
+        stmt.a = sema_coerce(c, cond, type_bool(), 0, "if condition");
+        sema_resolve_stmt(c, stmt.b);
+        if ((stmt.flags & F_HAS_ELSE) != 0) sema_resolve_stmt(c, stmt.c);
+        return;
+    }
+    if (stmt.kind == N_WHILE) {
+        Node cond = sema_resolve_expr(c, stmt.a);
+        stmt.a = sema_coerce(c, cond, type_bool(), 0, "while condition");
+        c.loopDepth = c.loopDepth + 1;
+        sema_resolve_stmt(c, stmt.b);
+        c.loopDepth = c.loopDepth - 1;
+        return;
+    }
+    if (stmt.kind == N_RETURN) {
+        if (c.hasCurrentFunction == 0)
+            sema_error(c, stmt.line, stmt.col, "'return' outside of a function");
+        if (c.currentFn.ret.kind == T_VOID) {
+            if ((stmt.flags & F_HAS_VALUE) != 0)
+                sema_error(c, stmt.line, stmt.col,
+                           "void function '" + c.currentFn.name +
+                               "' cannot return a value");
+        } else {
+            if ((stmt.flags & F_HAS_VALUE) == 0)
+                sema_error(c, stmt.line, stmt.col,
+                           "function '" + c.currentFn.name + "' must return a value");
+            if (stmt.declType.kind != T_VOID &&
+                type_same(stmt.declType, c.currentFn.ret) == 0)
+                sema_error(c, stmt.line, stmt.col,
+                           "return type '" + type_name_of(stmt.declType) +
+                               "' does not match function return type '" +
+                               type_name_of(c.currentFn.ret) + "'");
+            Node value = sema_resolve_expr(c, stmt.a);
+            stmt.a = sema_coerce(c, value, c.currentFn.ret, 0, "return statement");
+        }
+        return;
+    }
+    if (stmt.kind == N_BREAK) {
+        if (c.loopDepth == 0) sema_error(c, stmt.line, stmt.col, "'break' outside of a loop");
+        return;
+    }
+    if (stmt.kind == N_CONTINUE) {
+        if (c.loopDepth == 0)
+            sema_error(c, stmt.line, stmt.col, "'continue' outside of a loop");
+        return;
+    }
+    if (stmt.kind == N_BLOCK) {
+        sema_resolve_block(c, stmt, 1);
+        return;
+    }
+    if (stmt.kind == N_INLINEASM) {
+        if (c.hasAssembly == 0)
+            sema_error(c, stmt.line, stmt.col,
+                       "inline assembly requires <IMPORT>assembly<IMPORT>");
+        if (stmt.s == "")
+            sema_error(c, stmt.line, stmt.col, "inline assembly body is empty");
+        return;
+    }
+};
+
+function<void> sema_run(Ctx: c) {
+    Vector<Node> customImports;
+    int64 index = 0;
+    while (index < c.program.imports.length()) {
+        Node decl = c.program.imports[index];
+        if (decl.s == "MainLib") c.hasMainLib = 1;
+        else if (decl.s == "StdFileIO") c.hasStdFile = 1;
+        else if (decl.s == "Rnd_O") c.hasRnd = 1;
+        else if (decl.s == "Sys") c.hasSys = 1;
+        else if (decl.s == "Vector") c.hasVector = 1;
+        else if (decl.s == "assembly") c.hasAssembly = 1;
+        else customImports.append(decl);
+        index += 1;
+    };
+    sema_install_builtins(c);
+
+    Vector<string> installed;
+    index = 0;
+    while (index < customImports.length()) {
+        Node decl = customImports[index];
+        LibraryInfo library = lib_find(c, decl.s);
+        if (library.name == "")
+            sema_error(c, decl.line, decl.col,
+                       "unknown library '" + decl.s +
+                           "' (no Paper library object was loaded)");
+        if (sema_has_seen(installed, decl.s) == 0) {
+            installed.append(decl.s);
+            sema_install_library(c, library, decl.line, decl.col);
+        }
+        index += 1;
+    };
+
+    sema_register_structs(c);
+    sema_register_functions(c);
+    sema_resolve_constants(c);
+    sema_resolve_field_defaults(c);
+    sema_check_entry_point(c);
+
+    index = 0;
+    while (index < c.program.functions.length()) {
+        Func fn = c.program.functions[index];
+        if (fn.mode != FN_BUILTIN && fn.isC == 0) sema_resolve_function(c, fn);
+        index += 1;
+    };
+};

@@ -1,74 +1,143 @@
 <IMPORT>assembly<IMPORT>
 
-<C_IMPORT>stdio.h<C_IMPORT>
-<C_IMPORT>stdlib.h<C_IMPORT>
-<C_IMPORT>stdint.h<C_IMPORT>
-<C_IMPORT>time.h<C_IMPORT>
-<C_IMPORT>"paper_runtime_types.h"<C_IMPORT>
-<C_IMPORT>"rnd_state.h"<C_IMPORT>
+// Paper-hosted Rnd_O. Raw Linux x86-64 only; the generator is a xorshift mix
+// seeded from the TSC, which is uniform enough for the language's contract
+// (inclusive integer bounds, double in [min, max]).
 
-__C__function<int64> rnd_rt_numeric_tag(int64: tag) {
+function<int64> rnd_rdtsc() {
+    inline__asm__(rdtsc
+                  shl rdx, 32
+                  or rax, rdx
+                  leave
+                  ret);
+};
+
+function<int64> rnd_next() {
+    int64 value = rnd_rdtsc();
+    value = value ^ (value << 13);
+    value = value ^ (value >> 7);
+    value = value ^ (value << 17);
+    if (value < 0) value = -value;
+    return value;
+};
+
+function<int64> rnd_load8(string*: pointer, int64: offset) {
+    inline__asm__(mov rax, qword ptr [rdi+rsi]
+                  leave
+                  ret);
+};
+
+function<int64> rnd_load1u(string*: pointer, int64: offset) {
+    inline__asm__(movzx eax, byte ptr [rdi+rsi]
+                  leave
+                  ret);
+};
+
+function<void> rnd_store1(string*: pointer, int64: offset, int64: value) {
+    inline__asm__(mov byte ptr [rdi+rsi], dl
+                  leave
+                  ret);
+};
+
+function<void> rnd_copy(string*: destination, string*: source, int64: count) {
+    inline__asm__(mov rcx, rdx
+                  rep movsb
+                  leave
+                  ret);
+};
+
+function<void> rnd_fail(string: message) {
+    inline__asm__(call paper_rt_fail
+                  leave
+                  ret);
+};
+
+function<int64> rnd_strlen(string: text) {
+    int64 length = 0;
+    while (true) {
+        if (rnd_load1u(string*: text, length) == 0) break;
+        length += 1;
+    };
+    return length;
+};
+
+function<double> rnd_bits_to_double(int64: bits) {
+    inline__asm__(movq xmm0, rdi
+                  leave
+                  ret);
+};
+
+function<int64> rnd_double_bits(double: value) {
+    inline__asm__(mov rax, rdi
+                  leave
+                  ret);
+};
+
+function<int64> rnd_format_g(int64: bits) {
+    inline__asm__(call paper_format_g
+                  leave
+                  ret);
+};
+
+function<int64> rnd_format_int(int64: value) {
+    inline__asm__(call paper_format_int
+                  leave
+                  ret);
+};
+
+function<void> rnd_write_buffer(int64: buffer, string: text) {
+    if (buffer == 0) return;
+    int64 length = rnd_strlen(text);
+    int64 index = 0;
+    while (index <= length) {
+        rnd_store1(string*: buffer, index, rnd_load1u(string*: text, index));
+        index += 1;
+    };
+};
+
+function<void> rnd_return(int64: tag, int64: payload) {
+    inline__asm__(mov rax, rdi
+                  mov rdx, rsi
+                  leave
+                  ret);
+};
+
+function<bool> rnd_numeric_tag(int64: tag) {
     return tag == 1 || tag == 2 || tag == 3 || tag == 7;
-}
+};
 
-__C__function<double> rnd_rt_bits_to_double(int64: bits) {
-    double value;
-    memcpy(&value, &bits, sizeof(value));
-    return value;
-}
+function<double> rnd_numeric_value(int64: tag, int64: payload) {
+    if (tag == 3) return rnd_bits_to_double(payload);
+    return double: payload;
+};
 
-__C__function<int64> rnd_rt_double_bits(double: value) {
-    int64_t bits = 0;
-    memcpy(&bits, &value, sizeof(bits));
-    return bits;
-}
-
-__C__function<int64> rnd_rt_next() {
-    unsigned long long value =
-        ((unsigned long long)(unsigned)random() << 31) ^
-        (unsigned long long)(unsigned)random();
-    return (int64_t)value;
-}
-
-__C__function<int64> rnd_rt_rnd(int64: tagMin, int64: payloadMin, int64: tagMax,
-                                int64: payloadMax, string*: buffer) {
-    static int seeded = 0;
-    if (!seeded) {
-        srandom((unsigned)time(0));
-        seeded = 1;
-    }
-    char *text = (char *)buffer;
-    if (!rnd_rt_numeric_tag(tagMin) || !rnd_rt_numeric_tag(tagMax))
-        main_rt_fail("rnd: bounds must be numbers");
-    if (tagMin == 3 || tagMax == 3) {
-        double low = tagMin == 3 ? rnd_rt_bits_to_double(payloadMin)
-                                 : (double)payloadMin;
-        double high = tagMax == 3 ? rnd_rt_bits_to_double(payloadMax)
-                                  : (double)payloadMax;
-        if (!(low <= high)) main_rt_fail("rnd: min must be <= max");
-        double unit = (double)(unsigned)random() / (double)RAND_MAX;
-        double value = low + (high - low) * unit;
-        if (text) snprintf(text, 64, "%g", value);
-        rnd_rt_last_tag = 3;
-        return rnd_rt_double_bits(value);
-    }
-    if (payloadMin > payloadMax) main_rt_fail("rnd: min must be <= max");
-    unsigned long long span =
-        (unsigned long long)payloadMax - (unsigned long long)payloadMin + 1;
-    unsigned long long offset =
-        span ? (unsigned long long)rnd_rt_next() % span
-             : (unsigned long long)rnd_rt_next();
-    long long value = (long long)((unsigned long long)payloadMin + offset);
-    if (text) snprintf(text, 64, "%lld", value);
-    rnd_rt_last_tag = 2;
-    return value;
-}
-
-// Runtime symbol: dynamic return comes back from the helper as payload in rax
-// plus the tag in rnd_rt_last_tag, then the shim swaps them into rax/rdx.
 function<void> rnd(int64: tagMin, int64: payloadMin, int64: tagMax,
-                   int64: payloadMax, string*: buffer) {
-    inline__asm__(call rnd_rt_rnd
-                  mov rdx, rax
-                  mov rax, qword ptr [rip+rnd_rt_last_tag]);
+                   int64: payloadMax, int64: buffer) {
+    if (rnd_numeric_tag(tagMin) == false || rnd_numeric_tag(tagMax) == false)
+        rnd_fail("rnd: bounds must be numbers");
+    if (tagMin == 3 || tagMax == 3) {
+        double low = rnd_numeric_value(tagMin, payloadMin);
+        double high = rnd_numeric_value(tagMax, payloadMax);
+        if (!(low <= high)) rnd_fail("rnd: min must be <= max");
+        int64 random = rnd_next() & 0x1FFFFFFFFFFFFF;
+        double unit = double: random / 9007199254740992.0;
+        double value = low + (high - low) * unit;
+        if (buffer != 0) {
+            int64 text = rnd_format_g(rnd_double_bits(value));
+            rnd_write_buffer(buffer, string: (string*: text));
+        }
+        rnd_return(3, rnd_double_bits(value));
+        return;
+    }
+    if (payloadMin > payloadMax) rnd_fail("rnd: min must be <= max");
+    int64 span = payloadMax - payloadMin + 1;
+    int64 random = rnd_next();
+    int64 offset = 0;
+    if (span != 0) offset = random % span;
+    int64 value = payloadMin + offset;
+    if (buffer != 0) {
+        int64 text = rnd_format_int(value);
+        rnd_write_buffer(buffer, string: (string*: text));
+    }
+    rnd_return(2, value);
 };

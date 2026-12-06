@@ -478,15 +478,20 @@ make runtime                       # runtime/paper_runtime.o
 ./paper run app.paper --runtime runtime/paper_runtime.o
 ```
 
-`MainLib.paper`, `StdFileIO.paper`, `Rnd_O.paper` and `Vector.paper` keep the
-exact `paper_print`, `paper_alloc`, `paper_strlen`, `paper_vec_*`,
-`paper_file_*`, `paper_bytes_*`, `paper_args_create`, `paper_rnd`,
-`paper_parse_*` and `paper_sys_*` symbols and fail-closed error text. They are
-compiled with `--runtime-symbols` (asm names `paper_<name>`, public embedded C
-bodies) and merged with `ld -r` by `runtime/build.sh`. Low-level tag/byte work
-uses embedded C bodies; inline-assembly shims preserve the two-word dynamic
+`MainLib.paper`, `StdFileIO.paper`, `Rnd_O.paper` and `Vector.paper` are pure
+Paper plus `inline__asm__` Linux x86-64 syscalls (`read`, `write`, `open`,
+`close`, `lseek`, `fstat`, `mmap`, `exit`, `execve`, `fork`, `pipe`, `wait4`,
+`ioctl`) with no `<C_IMPORT>`. They keep the exact `paper_print`,
+`paper_alloc`, `paper_strlen`, `paper_vec_*`, `paper_file_*`, `paper_bytes_*`,
+`paper_args_create`, `paper_rnd`, `paper_parse_*` and `paper_sys_*` symbols and
+fail-closed error text. They are compiled with `--runtime-symbols` (asm names
+`paper_<name>`) and merged with `ld -r` by `runtime/build.sh`. Byte/tag work
+uses inline assembly; inline-assembly shims preserve the two-word dynamic
 return. The C++ runtime in `src/runtime.cpp` remains the default;
-`make test` builds the Paper runtime and runs a representative slice.
+`make test` builds the Paper runtime and runs a representative slice. Known
+gaps: the Paper runtime does not free, `%g` uses six significant digits,
+`parse_int` rejects `"-9223372036854775808"`, and C `stdio` output can be
+flushed after Paper output in a mixed `--runtime` program.
 
 ## install.sh
 

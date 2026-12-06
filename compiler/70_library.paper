@@ -1,0 +1,744 @@
+// Paper 2.0.0 compiler — ELF `.paper_exports` reader, library resolution,
+// imported signatures and constants.
+
+function<void> lib_error(Ctx: c, string: path, int: line, int: col, string: message) {
+    u_file_error(c.fileName, line, col, "library '" + path + "': " + message);
+};
+
+function<int> lib_read_u16(Ctx: c, bytes: data, int64: offset, string: path,
+                           int: line, int: col) {
+    if (offset + 2 > data.length()) lib_error(c, path, line, col, "truncated ELF object");
+    return u_byte(data, offset) | (u_byte(data, offset + 1) << 8);
+};
+
+function<int64> lib_read_u32(Ctx: c, bytes: data, int64: offset, string: path,
+                             int: line, int: col) {
+    if (offset + 4 > data.length()) lib_error(c, path, line, col, "truncated ELF object");
+    int64 value = u_byte(data, offset);
+    value = value | (u_byte(data, offset + 1) << 8);
+    value = value | (u_byte(data, offset + 2) << 16);
+    value = value | (u_byte(data, offset + 3) << 24);
+    return value;
+};
+
+function<int64> lib_read_u64(Ctx: c, bytes: data, int64: offset, string: path,
+                             int: line, int: col) {
+    if (offset + 8 > data.length()) lib_error(c, path, line, col, "truncated ELF object");
+    int64 value = 0;
+    int index = 7;
+    while (index >= 0) {
+        value = (value << 8) | u_byte(data, offset + index);
+        index -= 1;
+    };
+    return value;
+};
+
+function<string> lib_section_name(Ctx: c, bytes: data, ElfSection: strings,
+                                  int64: nameOffset, string: path, int: line, int: col) {
+    if (nameOffset < 0 || nameOffset >= strings.size)
+        lib_error(c, path, line, col, "invalid ELF section name");
+    int64 position = strings.offset + nameOffset;
+    if (position >= data.length())
+        lib_error(c, path, line, col, "invalid ELF section name");
+    int64 limit = strings.offset + strings.size;
+    if (limit > data.length()) limit = data.length();
+    int64 end = position;
+    while (end < limit && u_byte(data, end) != 0) end += 1;
+    if (end == limit) lib_error(c, path, line, col, "unterminated ELF section name");
+    return u_slice(data, position, end);
+};
+
+function<int> lib_tokens_join_ok(Vector<string>: tokens, int: count) {
+    return tokens.length() == count;
+};
+
+function<LibraryInfo> lib_read_object(Ctx: c, string: path, string: expectedName,
+                                      int: line, int: col) {
+    LibraryInfo info;
+    info.objectPath = path;
+    if (u_file_exists(path) == 0)
+        lib_error(c, path, line, col, "cannot read object file");
+    bytes data = u_read_file_bytes(path);
+    if (data.length() < 64 || u_byte(data, 0) != 0x7F || u_byte(data, 1) != 69 ||
+        u_byte(data, 2) != 76 || u_byte(data, 3) != 70)
+        lib_error(c, path, line, col, "not an ELF object file");
+    if (u_byte(data, 4) != 2) lib_error(c, path, line, col, "not a 64-bit ELF object");
+    if (u_byte(data, 5) != 1)
+        lib_error(c, path, line, col, "not a little-endian ELF object");
+    if (lib_read_u16(c, data, 16, path, line, col) != 1)
+        lib_error(c, path, line, col, "not a relocatable object file");
+
+    int64 sectionTableOffset = lib_read_u64(c, data, 0x28, path, line, col);
+    int sectionEntrySize = lib_read_u16(c, data, 0x3A, path, line, col);
+    int sectionCount = lib_read_u16(c, data, 0x3C, path, line, col);
+    int stringTableIndex = lib_read_u16(c, data, 0x3E, path, line, col);
+
+    if (sectionCount == 0 || sectionTableOffset == 0)
+        lib_error(c, path, line, col, "ELF object has no sections");
+    if (sectionEntrySize < 64)
+        lib_error(c, path, line, col, "invalid ELF section table");
+    if (sectionTableOffset > data.length() ||
+        sectionCount > (data.length() - sectionTableOffset) / sectionEntrySize)
+        lib_error(c, path, line, col, "truncated ELF section table");
+    if (stringTableIndex >= sectionCount)
+        lib_error(c, path, line, col, "invalid ELF string table index");
+
+    Vector<ElfSection> sections;
+    int index = 0;
+    while (index < sectionCount) {
+        int64 base = sectionTableOffset + index * sectionEntrySize;
+        ElfSection section;
+        section.nameOffset = lib_read_u32(c, data, base, path, line, col);
+        section.offset = lib_read_u64(c, data, base + 24, path, line, col);
+        section.size = lib_read_u64(c, data, base + 32, path, line, col);
+        sections.append(section);
+        index += 1;
+    };
+
+    ElfSection strings = sections[stringTableIndex];
+    if (strings.offset > data.length() ||
+        strings.size > data.length() - strings.offset)
+        lib_error(c, path, line, col, "invalid ELF string table");
+    int metadataIndex = -1;
+    index = 0;
+    while (index < sections.length()) {
+        string name =
+            lib_section_name(c, data, strings, sections[index].nameOffset, path, line, col);
+        if (name == ".paper_exports") {
+            metadataIndex = index;
+            break;
+        }
+        index += 1;
+    };
+    if (metadataIndex < 0)
+        lib_error(c, path, line, col,
+                  "missing .paper_exports section (not a Paper library)");
+    ElfSection metadata = sections[metadataIndex];
+    if (metadata.size == 0 || metadata.size > 16777216)
+        lib_error(c, path, line, col, "invalid .paper_exports size");
+    if (metadata.offset > data.length() ||
+        metadata.size > data.length() - metadata.offset)
+        lib_error(c, path, line, col, "truncated .paper_exports section");
+
+    string text = u_slice(data, metadata.offset, metadata.offset + metadata.size);
+    int nul = u_find_byte(text, 0);
+    if (nul >= 0) text = u_slice(bytes_from_string(text), 0, nul);
+
+    int sawHeader = 0;
+    int sawName = 0;
+    int metadataVersion = 0;
+    Vector<string> importSet;
+    Vector<string> functionSet;
+    Vector<string> clibSet;
+    Vector<string> structSet;
+    Vector<string> methodSet;
+    Vector<string> constantSet;
+
+    bytes textBytes = bytes_from_string(text);
+    int64 position = 0;
+    int64 textSize = textBytes.length();
+    int metadataLine = 0;
+    while (position <= textSize) {
+        if (position == textSize && textSize == 0) break;
+        int64 end = position;
+        while (end < textSize && u_byte(textBytes, end) != 10) end += 1;
+        string entry = u_trim(u_slice(textBytes, position, end));
+        position = end + 1;
+        if (entry == "") {
+            if (end >= textSize) break;
+            continue;
+        }
+        metadataLine += 1;
+        Vector<string> tokens = u_split_spaces(entry);
+        string key = tokens[0];
+        string rest = "";
+        if (entry != key) rest = u_trim(u_slice(bytes_from_string(entry),
+                                                strlen(key), strlen(entry)));
+
+        if (sawHeader == 0) {
+            if (key != "paperlib") lib_error(c, path, line, col,
+                                             "unsupported library metadata version");
+            if (tokens.length() != 2 ||
+                (tokens[1] != "1" && tokens[1] != "2"))
+                lib_error(c, path, line, col,
+                          "unsupported library metadata version");
+            metadataVersion = 2;
+            if (tokens[1] == "1") metadataVersion = 1;
+            sawHeader = 1;
+            if (end >= textSize) break;
+            continue;
+        }
+
+        if (key == "name") {
+            if (sawName == 1)
+                lib_error(c, path, line, col,
+                          "malformed .paper_exports (line " + u_itoa(metadataLine) +
+                              "): duplicate name entry");
+            if (tokens.length() != 2 || u_is_identifier(tokens[1]) == 0)
+                lib_error(c, path, line, col,
+                          "malformed .paper_exports (line " + u_itoa(metadataLine) +
+                              "): invalid name");
+            info.name = tokens[1];
+            sawName = 1;
+        } else if (key == "import") {
+            if (tokens.length() != 2 || u_is_identifier(tokens[1]) == 0)
+                lib_error(c, path, line, col,
+                          "malformed .paper_exports (line " + u_itoa(metadataLine) +
+                              "): invalid import");
+            if (sema_has_seen(importSet, tokens[1]) == 0) {
+                importSet.append(tokens[1]);
+                info.importNames.append(tokens[1]);
+            }
+        } else if (key == "clib") {
+            if (tokens.length() != 2 || tokens[1] == "")
+                lib_error(c, path, line, col,
+                          "malformed .paper_exports (line " + u_itoa(metadataLine) +
+                              "): invalid clib entry");
+            if (sema_has_seen(clibSet, tokens[1]) == 0) {
+                clibSet.append(tokens[1]);
+                info.cLibNames.append(tokens[1]);
+            }
+        } else if (key == "fn") {
+            if (tokens.length() < 3 || tokens.length() > 4)
+                lib_error(c, path, line, col,
+                          "malformed .paper_exports (line " + u_itoa(metadataLine) +
+                              "): function needs a name and return type");
+            LibFunc fn;
+            fn.name = tokens[1];
+            fn.retName = tokens[2];
+            Type ret = type_parse_name(c, fn.retName);
+            if (fn.retName == "" || type_same(ret, type_void()) == 1 && fn.retName != "void" ||
+                (ret.kind == T_VECTOR && ret.elem.kind == T_VOID))
+                lib_error(c, path, line, col,
+                          "malformed .paper_exports (line " + u_itoa(metadataLine) +
+                              "): unknown return type '" + fn.retName + "'");
+            if (tokens.length() == 4) {
+                Vector<string> params = u_split_on(tokens[3], 44);
+                int64 p = 0;
+                while (p < params.length()) {
+                    string typeName = u_trim(params[p]);
+                    if (typeName == "")
+                        lib_error(c, path, line, col,
+                                  "malformed .paper_exports (line " +
+                                      u_itoa(metadataLine) + "): empty parameter type");
+                    Type param = type_parse_name(c, typeName);
+                    if (typeName == "" || param.kind == T_VOID ||
+                        (param.kind == T_VECTOR && param.elem.kind == T_VOID))
+                        lib_error(c, path, line, col,
+                                  "malformed .paper_exports (line " +
+                                      u_itoa(metadataLine) +
+                                      "): unknown parameter type '" + typeName + "'");
+                    fn.paramTypes.append(typeName);
+                    p += 1;
+                };
+            }
+            if (u_is_identifier(fn.name) == 0 || fn.name == "main")
+                lib_error(c, path, line, col,
+                          "malformed .paper_exports (line " + u_itoa(metadataLine) +
+                              "): invalid function name");
+            if (sema_has_seen(functionSet, fn.name) == 1)
+                lib_error(c, path, line, col,
+                          "malformed .paper_exports (line " + u_itoa(metadataLine) +
+                              "): duplicate function '" + fn.name + "'");
+            functionSet.append(fn.name);
+            info.funcs.append(fn);
+        } else if (key == "struct") {
+            if (tokens.length() < 4)
+                lib_error(c, path, line, col,
+                          "malformed .paper_exports (line " + u_itoa(metadataLine) +
+                              "): struct needs a name, kind and size");
+            LibStruct structure;
+            structure.name = tokens[1];
+            if (u_is_identifier(structure.name) == 0)
+                lib_error(c, path, line, col,
+                          "malformed .paper_exports (line " + u_itoa(metadataLine) +
+                              "): invalid struct name");
+            if (tokens[2] == "class") structure.isClass = 1;
+            else if (tokens[2] != "struct")
+                lib_error(c, path, line, col,
+                          "malformed .paper_exports (line " + u_itoa(metadataLine) +
+                              "): struct kind must be 'struct' or 'class'");
+            DecResult sizeResult = u_parse_decimal_text(tokens[3]);
+            if (sizeResult.ok == 0 || sizeResult.value <= 0 ||
+                sizeResult.value > 16777216)
+                lib_error(c, path, line, col,
+                          "malformed .paper_exports (line " + u_itoa(metadataLine) +
+                              "): invalid struct size");
+            structure.size = int: sizeResult.value;
+            Vector<string> fieldSet;
+            int64 t = 4;
+            while (t < tokens.length()) {
+                Vector<string> specs = u_split_on(tokens[t], 44);
+                int64 s = 0;
+                while (s < specs.length()) {
+                    string spec = specs[s];
+                    if (spec == "")
+                        lib_error(c, path, line, col,
+                                  "malformed .paper_exports (line " +
+                                      u_itoa(metadataLine) + "): empty field entry");
+                    Vector<string> parts = u_split_on(spec, 58);
+                    if (parts.length() < 3)
+                        lib_error(c, path, line, col,
+                                  "malformed .paper_exports (line " +
+                                      u_itoa(metadataLine) +
+                                      "): field must be name:type:offset");
+                    LibField field;
+                    field.name = parts[0];
+                    field.typeName = parts[1];
+                    if (u_is_identifier(field.name) == 0)
+                        lib_error(c, path, line, col,
+                                  "malformed .paper_exports (line " +
+                                      u_itoa(metadataLine) + "): invalid field name '" +
+                                      field.name + "'");
+                    if (sema_has_seen(fieldSet, field.name) == 1)
+                        lib_error(c, path, line, col,
+                                  "malformed .paper_exports (line " +
+                                      u_itoa(metadataLine) + "): duplicate field '" +
+                                      field.name + "'");
+                    fieldSet.append(field.name);
+                    if (field.typeName == "")
+                        lib_error(c, path, line, col,
+                                  "malformed .paper_exports (line " +
+                                      u_itoa(metadataLine) + "): empty field type");
+                    string offsetText = parts[2];
+                    if (parts.length() > 3) {
+                        if (parts.length() != 4 || parts[3] != "private")
+                            lib_error(c, path, line, col,
+                                      "malformed .paper_exports (line " +
+                                          u_itoa(metadataLine) +
+                                          "): unknown field visibility '" + parts[3] +
+                                          "'");
+                        field.isPrivate = 1;
+                    }
+                    DecResult offset = u_parse_decimal_text(offsetText);
+                    if (offset.ok == 0)
+                        lib_error(c, path, line, col,
+                                  "malformed .paper_exports (line " +
+                                      u_itoa(metadataLine) + "): invalid field offset");
+                    field.offset = int: offset.value;
+                    structure.fields.append(field);
+                    s += 1;
+                };
+                t += 1;
+            };
+            if (sema_has_seen(structSet, structure.name) == 1)
+                lib_error(c, path, line, col,
+                          "malformed .paper_exports (line " + u_itoa(metadataLine) +
+                              "): duplicate struct '" + structure.name + "'");
+            structSet.append(structure.name);
+            info.structs.append(structure);
+        } else if (key == "const") {
+            if (metadataVersion < 2)
+                lib_error(c, path, line, col,
+                          "malformed .paper_exports (line " + u_itoa(metadataLine) +
+                              "): const entries require paperlib 2");
+            if (tokens.length() != 4)
+                lib_error(c, path, line, col,
+                          "malformed .paper_exports (line " + u_itoa(metadataLine) +
+                              "): const needs a name, type and value");
+            LibConst constant;
+            constant.name = tokens[1];
+            constant.typeName = tokens[2];
+            constant.valueText = tokens[3];
+            if (u_is_identifier(constant.name) == 0)
+                lib_error(c, path, line, col,
+                          "malformed .paper_exports (line " + u_itoa(metadataLine) +
+                              "): invalid constant name");
+            if (sema_has_seen(constantSet, constant.name) == 1)
+                lib_error(c, path, line, col,
+                          "malformed .paper_exports (line " + u_itoa(metadataLine) +
+                              "): duplicate constant '" + constant.name + "'");
+            constantSet.append(constant.name);
+            info.consts.append(constant);
+        } else if (key == "method") {
+            if (tokens.length() < 4 || tokens.length() > 5)
+                lib_error(c, path, line, col,
+                          "malformed .paper_exports (line " + u_itoa(metadataLine) +
+                              "): method needs an owner, name and return type");
+            LibMethod method;
+            method.owner = tokens[1];
+            method.name = tokens[2];
+            method.retName = tokens[3];
+            if (u_is_identifier(method.owner) == 0)
+                lib_error(c, path, line, col,
+                          "malformed .paper_exports (line " + u_itoa(metadataLine) +
+                              "): invalid method owner");
+            if (u_is_identifier(method.name) == 0 || method.name == "main")
+                lib_error(c, path, line, col,
+                          "malformed .paper_exports (line " + u_itoa(metadataLine) +
+                              "): invalid method name");
+            if (tokens.length() == 5) {
+                Vector<string> params = u_split_on(tokens[4], 44);
+                int64 p = 0;
+                while (p < params.length()) {
+                    string typeName = u_trim(params[p]);
+                    if (typeName == "")
+                        lib_error(c, path, line, col,
+                                  "malformed .paper_exports (line " +
+                                      u_itoa(metadataLine) +
+                                      "): empty method parameter type");
+                    method.paramTypes.append(typeName);
+                    p += 1;
+                };
+            }
+            if (sema_has_seen(methodSet, method.owner + "." + method.name) == 1)
+                lib_error(c, path, line, col,
+                          "malformed .paper_exports (line " + u_itoa(metadataLine) +
+                              "): duplicate method '" + method.owner + "." +
+                              method.name + "'");
+            methodSet.append(method.owner + "." + method.name);
+            info.methods.append(method);
+        } else {
+            lib_error(c, path, line, col,
+                      "malformed .paper_exports (line " + u_itoa(metadataLine) +
+                          "): unknown entry '" + key + "'");
+        }
+        if (end >= textSize) break;
+    };
+
+    if (sawHeader == 0)
+        lib_error(c, path, line, col,
+                  "missing .paper_exports header (not a Paper library)");
+    if (sawName == 0) lib_error(c, path, line, col, "library metadata has no name");
+
+    int64 sIndex = 0;
+    while (sIndex < info.structs.length()) {
+        LibStruct structure = info.structs[sIndex];
+        if (structure.size % 8 != 0)
+            lib_error(c, path, line, col,
+                      "malformed .paper_exports (line " + u_itoa(metadataLine) +
+                          "): struct '" + structure.name + "' size is not 8-byte aligned");
+        int64 f = 0;
+        while (f < structure.fields.length()) {
+            LibField field = structure.fields[f];
+            Type typ = type_parse_name(c, field.typeName);
+            if (field.typeName == "" || typ.kind == T_VOID ||
+                (typ.kind == T_VECTOR && typ.elem.kind == T_VOID))
+                lib_error(c, path, line, col,
+                          "malformed .paper_exports (line " + u_itoa(metadataLine) +
+                              "): unknown field type '" + field.typeName + "' in struct '" +
+                              structure.name + "'");
+            int slot = 8;
+            if (typ.kind == T_DYNAMIC) slot = 16;
+            if (field.offset < 0 || field.offset % 8 != 0 ||
+                field.offset + slot > structure.size)
+                lib_error(c, path, line, col,
+                          "malformed .paper_exports (line " + u_itoa(metadataLine) +
+                              "): bad offset " + u_itoa(field.offset) + " for field '" +
+                              field.name + "' in struct '" + structure.name + "'");
+            f += 1;
+        };
+        sIndex += 1;
+    };
+
+    int64 mIndex = 0;
+    while (mIndex < info.methods.length()) {
+        LibMethod method = info.methods[mIndex];
+        if (sema_has_seen(structSet, method.owner) == 0)
+            lib_error(c, path, line, col,
+                      "malformed .paper_exports (line " + u_itoa(metadataLine) +
+                          "): method '" + method.owner + "." + method.name +
+                          "' names an unknown struct");
+        Type ret = type_parse_name(c, method.retName);
+        if (method.retName == "" || ret.kind == T_VOID && method.retName != "void" ||
+            (ret.kind == T_VECTOR && ret.elem.kind == T_VOID))
+            lib_error(c, path, line, col,
+                      "malformed .paper_exports (line " + u_itoa(metadataLine) +
+                          "): unknown return type '" + method.retName + "' for method '" +
+                          method.owner + "." + method.name + "'");
+        int64 p = 0;
+        while (p < method.paramTypes.length()) {
+            string typeName = method.paramTypes[p];
+            Type param = type_parse_name(c, typeName);
+            if (typeName == "" || param.kind == T_VOID ||
+                (param.kind == T_VECTOR && param.elem.kind == T_VOID))
+                lib_error(c, path, line, col,
+                          "malformed .paper_exports (line " + u_itoa(metadataLine) +
+                              "): unknown parameter type '" + typeName + "' for method '" +
+                              method.owner + "." + method.name + "'");
+            if (param.kind == T_VOID)
+                lib_error(c, path, line, col,
+                          "malformed .paper_exports (line " + u_itoa(metadataLine) +
+                              "): void parameter type in method '" + method.owner + "." +
+                              method.name + "'");
+            p += 1;
+        };
+        mIndex += 1;
+    };
+
+    int64 cIndex = 0;
+    while (cIndex < info.consts.length()) {
+        LibConst constant = info.consts[cIndex];
+        Type typ = type_parse_name(c, constant.typeName);
+        int allowed = 0;
+        if (typ.kind == T_BOOL || typ.kind == T_CHAR || typ.kind == T_INT8 ||
+            typ.kind == T_INT16 || typ.kind == T_INT32 || typ.kind == T_INT64 ||
+            typ.kind == T_FLOAT64 || typ.kind == T_STRING)
+            allowed = 1;
+        if (allowed == 0)
+            lib_error(c, path, line, col,
+                      "malformed .paper_exports (line " + u_itoa(metadataLine) +
+                          "): constant '" + constant.name + "' has unsupported type '" +
+                          constant.typeName + "'");
+        if (constant.valueText == "")
+            lib_error(c, path, line, col,
+                      "malformed .paper_exports (line " + u_itoa(metadataLine) +
+                          "): constant '" + constant.name + "' has no value");
+        cIndex += 1;
+    };
+
+    if (info.name != expectedName)
+        lib_error(c, path, line, col,
+                  "library metadata names itself '" + info.name +
+                      "' but it was imported as '" + expectedName + "'");
+    return info;
+};
+
+function<LibraryInfo> lib_find(Ctx: c, string: name) {
+    int64 index = 0;
+    while (index < c.libraries.length()) {
+        if (c.libraries[index].name == name) return c.libraries[index];
+        index += 1;
+    };
+    LibraryInfo missing;
+    return missing;
+};
+
+function<void> lib_add_link_object(Ctx: c, string: path) {
+    string resolved = u_realpath(path);
+    if (sema_has_seen(c.linkedLibs, resolved) == 1) return;
+    c.linkedLibs.append(resolved);
+    c.linkObjectsVec.append(resolved);
+};
+
+function<Vector<string>> lib_remove_name(Vector<string>: names, string: name) {
+    Vector<string> result;
+    int64 index = 0;
+    while (index < names.length()) {
+        if (names[index] != name) result.append(names[index]);
+        index += 1;
+    };
+    return result;
+};
+
+function<string> lib_find_object(Ctx: c, string: name, Vector<string>: dirs,
+                                int: line, int: col) {
+    Vector<string> looked;
+    int64 index = 0;
+    while (index < dirs.length()) {
+        string dir = dirs[index];
+        if (dir == "") dir = ".";
+        string candidate = dir + "/" + name + ".o";
+        if (u_file_exists(candidate) == 1) return u_realpath(candidate);
+        looked.append(candidate);
+        index += 1;
+    };
+    string message = "cannot find Paper library '" + name + ".o'";
+    if (looked.length() > 0) {
+        message = message + " (searched ";
+        index = 0;
+        while (index < looked.length()) {
+            if (index > 0) message = message + ", ";
+            message = message + looked[index];
+            index += 1;
+        };
+        message = message + "; set PAPER_LIBPATH to add directories)";
+    }
+    sema_error(c, line, col, message);
+    return "";
+};
+
+function<void> lib_resolve_with(Ctx: c, string: name, Vector<string>: dirs,
+                                int: line, int: col) {
+    if (u_is_builtin_library(name) == 1) return;
+    if (sema_has_seen(c.loadingLibs, name) == 1)
+        sema_error(c, line, col,
+                   "cyclic Paper library import involving '" + name + "'");
+    if (lib_find(c, name).name != "") return;
+
+    c.loadingLibs.append(name);
+    string path = lib_find_object(c, name, dirs, line, col);
+    LibraryInfo info = lib_read_object(c, path, name, line, col);
+    Vector<string> dependencyDirs;
+    dependencyDirs.append(u_dirname(path));
+    int64 index = 0;
+    while (index < c.searchDirVec.length()) {
+        dependencyDirs.append(c.searchDirVec[index]);
+        index += 1;
+    };
+    index = 0;
+    while (index < info.importNames.length()) {
+        lib_resolve_with(c, info.importNames[index], dependencyDirs, line, col);
+        index += 1;
+    };
+    c.libraries.append(info);
+    c.loadingLibs = lib_remove_name(c.loadingLibs, name);
+    lib_add_link_object(c, path);
+};
+
+function<void> lib_resolve(Ctx: c, string: name, int: line, int: col) {
+    lib_resolve_with(c, name, c.searchDirVec, line, col);
+};
+
+function<void> sema_install_library(Ctx: c, LibraryInfo: library, int: line, int: col) {
+    int64 index = 0;
+    while (index < library.funcs.length()) {
+        LibFunc imported = library.funcs[index];
+        if (sema_func_find(c, imported.name).name != "")
+            sema_error(c, line, col,
+                       "function '" + imported.name + "' from library '" + library.name +
+                           "' conflicts with an existing function");
+        Func fn;
+        fn.name = imported.name;
+        fn.ret = type_parse_name(c, imported.retName);
+        fn.asmName = "paper_fn_" + imported.name;
+        fn.mode = FN_BUILTIN;
+        fn.line = line;
+        fn.col = col;
+        int64 p = 0;
+        while (p < imported.paramTypes.length()) {
+            fn.params.append(sema_make_param("arg" + u_itoa(p + 1),
+                                            type_parse_name(c, imported.paramTypes[p])));
+            p += 1;
+        };
+        c.functionTable.append(fn);
+        c.program.functions.append(fn);
+        index += 1;
+    };
+
+    index = 0;
+    while (index < library.structs.length()) {
+        LibStruct imported = library.structs[index];
+        StructDef existing = sema_struct_find(c, imported.name);
+        if (existing.name != "") {
+            if (existing.isImported == 1)
+                sema_error(c, line, col,
+                           "struct '" + imported.name + "' from library '" +
+                               library.name + "' conflicts with an existing struct");
+            sema_error(c, line, col,
+                       "struct '" + imported.name + "' from library '" + library.name +
+                           "' conflicts with a struct declared in this file");
+        }
+        StructDef info;
+        info.name = imported.name;
+        info.isClass = imported.isClass;
+        info.isImported = 1;
+        info.size = imported.size;
+        info.line = line;
+        info.col = col;
+        int64 f = 0;
+        while (f < imported.fields.length()) {
+            LibField importedField = imported.fields[f];
+            Field field;
+            field.name = importedField.name;
+            field.typ = type_parse_name(c, importedField.typeName);
+            field.offset = importedField.offset;
+            field.isPrivate = importedField.isPrivate;
+            field.line = line;
+            field.col = col;
+            info.fields.append(field);
+            f += 1;
+        };
+        Type interned = type_struct(c, imported.name);
+        interned.size = imported.size;
+        interned.isClass = imported.isClass;
+        c.program.structs.append(info);
+        index += 1;
+    };
+
+    index = 0;
+    while (index < library.methods.length()) {
+        LibMethod imported = library.methods[index];
+        StructDef owner = sema_struct_find(c, imported.owner);
+        if (owner.name == "")
+            sema_error(c, line, col,
+                       "method '" + imported.owner + "." + imported.name +
+                           "' from library '" + library.name +
+                           "' has no exported struct");
+        int64 m = 0;
+        while (m < owner.methods.length()) {
+            if (owner.methods[m].name == imported.name)
+                sema_error(c, line, col,
+                           "method '" + imported.owner + "." + imported.name +
+                               "' from library '" + library.name + "' is duplicated");
+            m += 1;
+        };
+        Func fn;
+        fn.name = imported.name;
+        fn.owner = imported.owner;
+        fn.isMethod = 1;
+        fn.mode = FN_BUILTIN;
+        fn.asmName = "paper_m_" + imported.owner + "_" + imported.name;
+        fn.ret = type_parse_name(c, imported.retName);
+        fn.line = line;
+        fn.col = col;
+        fn.params.append(sema_make_param(
+            "this", type_pointer_to(type_struct(c, imported.owner))));
+        int64 p = 0;
+        while (p < imported.paramTypes.length()) {
+            fn.params.append(sema_make_param("arg" + u_itoa(p + 1),
+                                            type_parse_name(c, imported.paramTypes[p])));
+            p += 1;
+        };
+        owner.methods.append(fn);
+        c.program.functions.append(fn);
+        index += 1;
+    };
+
+    index = 0;
+    while (index < library.consts.length()) {
+        LibConst imported = library.consts[index];
+        if (sema_const_find(c, imported.name).ckind != 0 ||
+            sema_func_find(c, imported.name).name != "")
+            sema_error(c, line, col,
+                       "constant '" + imported.name + "' from library '" + library.name +
+                           "' conflicts with an existing name");
+        Type typ = type_parse_name(c, imported.typeName);
+        int allowed = 0;
+        if (typ.kind == T_BOOL || typ.kind == T_CHAR || typ.kind == T_INT8 ||
+            typ.kind == T_INT16 || typ.kind == T_INT32 || typ.kind == T_INT64 ||
+            typ.kind == T_FLOAT64 || typ.kind == T_STRING)
+            allowed = 1;
+        if (allowed == 0)
+            sema_error(c, line, col,
+                       "constant '" + imported.name + "' from library '" + library.name +
+                           "' has unsupported type '" + imported.typeName + "'");
+        ConstInfo raw;
+        if (typ.kind == T_STRING) {
+            raw.ckind = C_STRING;
+            bytes decoded = bytes_alloc(0);
+            if (sema_decode_hex(imported.valueText, decoded) == 0)
+                sema_error(c, line, col,
+                           "constant '" + imported.name + "' from library '" +
+                               library.name + "' has a malformed string value");
+            raw.s = decoded.to_string();
+        } else if (typ.kind == T_FLOAT64) {
+            if (u_starts_with(imported.valueText, "0x") == 0)
+                sema_error(c, line, col,
+                           "constant '" + imported.name + "' from library '" +
+                               library.name + "' has a malformed double value");
+            DecResult bits = u_parse_hex_text(imported.valueText);
+            if (bits.ok == 0)
+                sema_error(c, line, col,
+                           "constant '" + imported.name + "' from library '" +
+                               library.name + "' has a malformed double value");
+            raw.ckind = C_DOUBLE;
+            raw.d = u_f64_from_bits(bits.value);
+        } else {
+            if (typ.kind == T_BOOL) raw.ckind = C_BOOL;
+            else raw.ckind = C_INT;
+            DecResult number = u_parse_decimal_text(imported.valueText);
+            if (number.ok == 0)
+                sema_error(c, line, col,
+                           "constant '" + imported.name + "' from library '" +
+                               library.name + "' has a malformed numeric value");
+            raw.i = number.value;
+        }
+        ConstInfo converted =
+            sema_convert_const(c, raw, typ, line, col, imported.name);
+        converted.name = imported.name;
+        converted.typ = typ;
+        c.constants.append(converted);
+        index += 1;
+    };
+};

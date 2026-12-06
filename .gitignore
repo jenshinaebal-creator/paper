@@ -3,3 +3,6 @@
 *.o
 *.s
 a.out
+
+# Generated paper-hosted compiler build products.
+compiler/.build/

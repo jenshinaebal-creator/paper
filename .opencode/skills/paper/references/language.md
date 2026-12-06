@@ -1,7 +1,10 @@
 # Paper — language reference digest
 
 Complete reference: repo `README.md`, `AGENTS.md` and `docs.html`. This is the
-working digest; check `paper --version` for the compiler in use.
+working digest; check `paper --version` for the compiler in use. The 2.0.0
+compiler is hosted in Paper under `compiler/`; `src/` is the frozen C++ stage0
+and oracle, and `./paper` after `make` is stage0. `make compiler` builds
+`compiler/.build/paperc`; `PAPER_BIN` selects the compiler for the test suite.
 
 ## Files, comments, statements
 

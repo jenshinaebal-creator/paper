@@ -1,0 +1,632 @@
+// Paper 2.0.0 compiler — command-line driver, toolchain invocation and the
+// five CLI commands.
+
+function<void> drv_usage() {
+    u_write_out("Paper compiler 2.0.0\n" +
+                "\n" +
+                "usage:\n" +
+                "  paper build <file.paper> [-o <output>] [--runtime <object.o>] [--keep] [--c-include <dir>] [--c-flag <flag>] [--c-link <flag>]\n" +
+                "  paper run <file.paper> [--runtime <object.o>] [--c-include <dir>] [--c-flag <flag>] [--c-link <flag>] [-- <program args>]\n" +
+                "  paper compile <file.paper> --library [-o <output.o>] [--runtime-symbols] [--keep] [--c-include <dir>] [--c-flag <flag>]\n" +
+                "  paper asm <file.paper> [--library] [--runtime-symbols]\n" +
+                "  paper check <file.paper> [--library]\n" +
+                "  paper --version\n" +
+                "  paper --help\n");
+};
+
+function<string> drv_library_dir() {
+    string configured = u_env("PAPER_LIBDIR");
+    if (configured != "") return configured;
+    return "/lib/paper";
+};
+
+function<Vector<string>> drv_search_dirs(string: sourcePath) {
+    Vector<string> dirs;
+    dirs.append(u_realpath(drv_library_dir()));
+    dirs.append(u_realpath(u_dirname(sourcePath)));
+    dirs.append(u_realpath("."));
+    string configured = u_env("PAPER_LIBPATH");
+    if (configured != "") {
+        Vector<string> parts = u_split_on(configured, 58);
+        int64 index = 0;
+        while (index < parts.length()) {
+            if (parts[index] != "") dirs.append(u_realpath(parts[index]));
+            index += 1;
+        };
+    }
+    Vector<string> unique;
+    int64 index = 0;
+    while (index < dirs.length()) {
+        int seen = 0;
+        int64 inner = 0;
+        while (inner < unique.length()) {
+            if (unique[inner] == dirs[index]) {
+                seen = 1;
+                break;
+            }
+            inner += 1;
+        };
+        if (seen == 0) unique.append(dirs[index]);
+        index += 1;
+    };
+    return unique;
+};
+
+function<int> drv_frontend(Ctx: c, string: path, int: libraryMode,
+                           string: cPrefix, int: runtimeSymbols) {
+    c.fileName = path;
+    c.libraryMode = libraryMode;
+    c.cPrefix = cPrefix;
+    c.runtimeSymbols = runtimeSymbols;
+    c.source = u_read_file_bytes(path);
+    c.srcLen = c.source.length();
+    c.srcPos = 0;
+    c.lexLine = 1;
+    c.lexCol = 1;
+    lex_run(c);
+    c.debugStage = u_env("PAPER_DEBUG_STAGE");
+    if (c.debugStage == "lex") return 1;
+
+    c.tokPos = 0;
+    parse_run(c);
+    if (c.debugStage == "parse") return 1;
+
+    c.searchDirVec = drv_search_dirs(path);
+    int64 index = 0;
+    while (index < c.program.imports.length()) {
+        Node import = c.program.imports[index];
+        if (u_is_builtin_library(import.s) == 0)
+            lib_resolve(c, import.s, import.line, import.col);
+        index += 1;
+    };
+    sema_run(c);
+    return 0;
+};
+
+function<string> drv_c_link_flag(string: name) {
+    if (name != "" && u_starts_with(name, "-") == 1) return name;
+    return "-l" + name;
+};
+
+function<void> drv_add_flag(Vector<string>: flags, string: flag, LinkFlagSet: set) {
+    if (sema_has_seen(set.flags, flag) == 1) return;
+    set.flags.append(flag);
+};
+
+function<string> drv_compile_to_executable(Ctx: c, string: sourcePath, string: exePath,
+                                           string: directory,
+                                           Vector<string>: linkObjects,
+                                           Vector<LibraryInfo>: libraries,
+                                           string: runtimeObject) {
+    string assembly = gen_generate(c);
+    string assemblyPath = directory + "/program.s";
+    string runtimePath = directory + "/paper_runtime.cpp";
+    u_write_file_text(assemblyPath, assembly);
+    if (runtimeObject == "") u_write_file_text(runtimePath, embedded_runtime_source());
+
+    string compiler = u_compiler_command();
+    string bridgeObject = "";
+    if (program_needs_c_bridge(c) == 1) {
+        string bridgeSourcePath = directory + "/paper_c_bridge.c";
+        bridgeObject = directory + "/paper_c_bridge.o";
+        u_write_file_text(bridgeSourcePath, cffi_build(c, "", 0));
+        string bridgeCommand = u_shell_quote(compiler) + " -x c -std=gnu11 -O2 -c -o " +
+                               u_shell_quote(bridgeObject) + " " +
+                               u_shell_quote(bridgeSourcePath);
+        int64 index = 0;
+        while (index < c.cIncludeDirs.length()) {
+            bridgeCommand = bridgeCommand + " -I" + u_shell_quote(c.cIncludeDirs[index]);
+            index += 1;
+        };
+        index = 0;
+        while (index < c.cCompileFlags.length()) {
+            bridgeCommand = bridgeCommand + " " + u_shell_quote(c.cCompileFlags[index]);
+            index += 1;
+        };
+        int bridgeStatus = sys.run(bridgeCommand);
+        if (bridgeStatus != 0) {
+            u_write_err("paper: C bridge failed\n  " + bridgeCommand + "\n");
+            u_exit(1);
+        }
+    }
+
+    string command = u_shell_quote(compiler) + " -O2 -std=c++17 -o " +
+                     u_shell_quote(exePath) + " " + u_shell_quote(assemblyPath);
+    if (runtimeObject == "") command = command + " " + u_shell_quote(runtimePath);
+    else command = command + " " + u_shell_quote(runtimeObject);
+    if (bridgeObject != "") command = command + " " + u_shell_quote(bridgeObject);
+    int64 index = 0;
+    while (index < linkObjects.length()) {
+        command = command + " " + u_shell_quote(linkObjects[index]);
+        index += 1;
+    };
+
+    LinkFlagSet linkFlagSet;
+    index = 0;
+    while (index < c.program.cLibs.length()) {
+        drv_add_flag(c.cLinkFlags, drv_c_link_flag(c.program.cLibs[index].s), linkFlagSet);
+        index += 1;
+    };
+    int64 libIndex = 0;
+    while (libIndex < libraries.length()) {
+        LibraryInfo library = libraries[libIndex];
+        int64 clib = 0;
+        while (clib < library.cLibNames.length()) {
+            drv_add_flag(c.cLinkFlags, drv_c_link_flag(library.cLibNames[clib]), linkFlagSet);
+            clib += 1;
+        };
+        libIndex += 1;
+    };
+    index = 0;
+    while (index < c.cLinkFlags.length()) {
+        drv_add_flag(c.cLinkFlags, c.cLinkFlags[index], linkFlagSet);
+        index += 1;
+    };
+    index = 0;
+    while (index < linkFlagSet.flags.length()) {
+        command = command + " " + u_shell_quote(linkFlagSet.flags[index]);
+        index += 1;
+    };
+
+    int status = sys.run(command);
+    if (status != 0) {
+        u_write_err("paper: toolchain failed\n  " + command + "\n");
+        u_exit(1);
+    }
+    return "";
+};
+
+function<int> drv_command_build(Ctx: c, string: input, string: output, int: keep,
+                                string: runtimeObject) {
+    int stop = drv_frontend(c, input, 0, "", 0);
+    if (stop == 1) return 0;
+    string directory = u_make_temp_dir();
+    string exePath = output;
+    if (exePath == "") exePath = u_default_output(input);
+    drv_compile_to_executable(c, input, exePath, directory, c.linkObjectsVec,
+                              c.libraries, runtimeObject);
+    if (keep == 1) u_write_err("paper: kept assembly and runtime in " + directory + "\n");
+    else u_remove_dir(directory);
+    return 0;
+};
+
+function<int> drv_command_run(Ctx: c, string: input, Vector<string>: programArgs,
+                              string: runtimeObject) {
+    int stop = drv_frontend(c, input, 0, "", 0);
+    if (stop == 1) return 0;
+    string directory = u_make_temp_dir();
+    string exePath = directory + "/program";
+    drv_compile_to_executable(c, input, exePath, directory, c.linkObjectsVec,
+                              c.libraries, runtimeObject);
+
+    string command = u_shell_quote(exePath);
+    int64 index = 0;
+    while (index < programArgs.length()) {
+        command = command + " " + u_shell_quote(programArgs[index]);
+        index += 1;
+    };
+    int status = sys.run(command);
+    u_remove_dir(directory);
+    if (status < 0) return 1;
+    return status;
+};
+
+function<string> drv_resolve_library_output(Ctx: c, string: input, string: output) {
+    string path = "";
+    if (output == "") path = drv_library_dir() + "/" + u_default_output(input) + ".o";
+    else if (u_path_has_directory(output) == 0) path = drv_library_dir() + "/" + output;
+    else path = output;
+    if (u_ends_with(path, ".o") == 0) path = path + ".o";
+    return path;
+};
+
+function<void> drv_ensure_parent_directory(string: path) {
+    string parent = u_dirname(path);
+    if (parent == "" || parent == "." || parent == "/") {
+        if (parent == "" ) return;
+        if (u_path_writable(parent) == 0)
+            u_fatal("library directory '" + parent +
+                    "' is not writable (set PAPER_LIBDIR to a writable directory or " +
+                    "use -o <path>)");
+        return;
+    }
+    u_mkdirs(parent);
+    if (sys.run("test -d " + u_shell_quote(parent)) != 0)
+        u_fatal("cannot create library directory '" + parent +
+                "' (set PAPER_LIBDIR to a writable directory or use -o <path>)");
+    if (u_path_writable(parent) == 0)
+        u_fatal("library directory '" + parent +
+                "' is not writable (set PAPER_LIBDIR to a writable directory or " +
+                "use -o <path>)");
+};
+
+function<string> drv_library_metadata(Ctx: c, string: libraryName) {
+    bytes out = bytes_alloc(0);
+    out.append_string("paperlib 2\n");
+    out.append_string("name " + libraryName + "\n");
+
+    Vector<string> imports;
+    int64 index = 0;
+    while (index < c.program.imports.length()) {
+        Node import = c.program.imports[index];
+        if (sema_has_seen(imports, import.s) == 0) {
+            imports.append(import.s);
+            out.append_string("import " + import.s + "\n");
+        }
+        index += 1;
+    };
+
+    index = 0;
+    while (index < c.program.consts.length()) {
+        Node constant = c.program.consts[index];
+        out.append_string("const " + constant.s + " " +
+                          type_name_of(constant.declType) + " " + constant.s2 + "\n");
+        index += 1;
+    };
+
+    index = 0;
+    while (index < c.program.functions.length()) {
+        Func fn = c.program.functions[index];
+        if (fn.mode != FN_BUILTIN && fn.isC == 0) {
+            out.append_string("fn " + fn.name + " " + type_name_of(fn.ret));
+            if (fn.params.length() > 0) {
+                out.append_string(" ");
+                int64 p = 0;
+                while (p < fn.params.length()) {
+                    if (p > 0) out.append_string(",");
+                    out.append_string(type_name_of(fn.params[p].typ));
+                    p += 1;
+                };
+            }
+            out.append_string("\n");
+        }
+        index += 1;
+    };
+
+    index = 0;
+    while (index < c.program.structs.length()) {
+        StructDef info = c.program.structs[index];
+        if (info.isImported == 0) {
+            string kind = "struct";
+            if (info.isClass == 1) kind = "class";
+            out.append_string("struct " + info.name + " " + kind + " " +
+                              u_itoa(info.size));
+            int64 f = 0;
+            while (f < info.fields.length()) {
+                Field field = info.fields[f];
+                if (f == 0) out.append_string(" ");
+                else out.append_string(",");
+                out.append_string(field.name + ":" + type_name_of(field.typ) + ":" +
+                                  u_itoa(field.offset));
+                if (field.isPrivate == 1) out.append_string(":private");
+                f += 1;
+            };
+            out.append_string("\n");
+        }
+        index += 1;
+    };
+
+    index = 0;
+    while (index < c.program.functions.length()) {
+        Func fn = c.program.functions[index];
+        if (fn.isMethod == 1 && fn.mode != FN_BUILTIN && fn.isC == 0) {
+            out.append_string("method " + fn.owner + " " + fn.name + " " +
+                              type_name_of(fn.ret));
+            int first = 1;
+            int64 p = 1;
+            while (p < fn.params.length()) {
+                if (first == 1) out.append_string(" ");
+                else out.append_string(",");
+                first = 0;
+                out.append_string(type_name_of(fn.params[p].typ));
+                p += 1;
+            };
+            out.append_string("\n");
+        }
+        index += 1;
+    };
+
+    Vector<string> clibs;
+    index = 0;
+    while (index < c.program.cLibs.length()) {
+        Node lib = c.program.cLibs[index];
+        if (sema_has_seen(clibs, lib.s) == 0) {
+            clibs.append(lib.s);
+            out.append_string("clib " + lib.s + "\n");
+        }
+        index += 1;
+    };
+    return out.to_string();
+};
+
+function<string> drv_append_library_metadata(string: assembly, string: metadata) {
+    bytes out = bytes_from_string(assembly);
+    out.append_string("\n.section .paper_exports,\"\",@progbits\n");
+    bytes data = bytes_from_string(metadata);
+    data.append_char('\0');
+    int64 index = 0;
+    while (index < data.length()) {
+        if (index % 16 == 0) {
+            if (index > 0) out.append_char('\n');
+            out.append_string("    .byte ");
+        } else {
+            out.append_string(", ");
+        }
+        out.append_int(int: (u_byte(data, index)), 10);
+        index += 1;
+    };
+    out.append_char('\n');
+    return out.to_string();
+};
+
+function<int> drv_command_compile_library(Ctx: c, string: input, string: output,
+                                          int: keep, int: runtimeSymbols) {
+    string outputPath = drv_resolve_library_output(c, input, output);
+    string libraryName = u_library_name_from_output(outputPath);
+    if (u_is_identifier(libraryName) == 0)
+        u_fatal("library output name '" + libraryName +
+                "' is not a valid Paper identifier; it must match the <IMPORT> name");
+    if (u_is_builtin_library(libraryName) == 1 && runtimeSymbols == 0)
+        u_fatal("library name '" + libraryName + "' is reserved for a built-in library");
+    drv_ensure_parent_directory(outputPath);
+
+    int stop = drv_frontend(c, input, 1, libraryName, runtimeSymbols);
+    if (stop == 1) return 0;
+
+    string directory = u_make_temp_dir();
+    c.exportFunctions = 1;
+    string assembly = gen_generate(c);
+    assembly = drv_append_library_metadata(assembly, drv_library_metadata(c, libraryName));
+    string assemblyPath = directory + "/library.s";
+    u_write_file_text(assemblyPath, assembly);
+
+    string compiler = u_compiler_command();
+    string objectPath = directory + "/library.o";
+    string command = u_shell_quote(compiler) + " -c -o " +
+                     u_shell_quote(objectPath) + " " + u_shell_quote(assemblyPath);
+    int status = sys.run(command);
+    if (status != 0) {
+        u_write_err("paper: toolchain failed\n  " + command + "\n");
+        u_exit(1);
+    }
+
+    if (program_needs_c_bridge(c) == 1) {
+        string bridgeSourcePath = directory + "/paper_c_bridge.c";
+        string bridgeObject = directory + "/paper_c_bridge.o";
+        u_write_file_text(bridgeSourcePath, cffi_build(c, libraryName, runtimeSymbols));
+        string bridgeCommand = u_shell_quote(compiler) + " -x c -std=gnu11 -O2 -c -o " +
+                               u_shell_quote(bridgeObject) + " " +
+                               u_shell_quote(bridgeSourcePath);
+        int64 index = 0;
+        while (index < c.cIncludeDirs.length()) {
+            bridgeCommand = bridgeCommand + " -I" + u_shell_quote(c.cIncludeDirs[index]);
+            index += 1;
+        };
+        index = 0;
+        while (index < c.cCompileFlags.length()) {
+            bridgeCommand = bridgeCommand + " " + u_shell_quote(c.cCompileFlags[index]);
+            index += 1;
+        };
+        int bridgeStatus = sys.run(bridgeCommand);
+        if (bridgeStatus != 0) {
+            u_write_err("paper: C bridge failed\n  " + bridgeCommand + "\n");
+            u_exit(1);
+        }
+        string merged = directory + "/merged.o";
+        string mergeCommand = "ld -r -o " + u_shell_quote(merged) + " " +
+                              u_shell_quote(objectPath) + " " +
+                              u_shell_quote(bridgeObject);
+        int mergeStatus = sys.run(mergeCommand);
+        if (mergeStatus != 0) {
+            u_write_err("paper: merging the C bridge into the library failed\n  " +
+                        mergeCommand + "\n");
+            u_exit(1);
+        }
+        objectPath = merged;
+    }
+
+    bytes objectBytes = u_read_file_bytes(objectPath);
+    u_write_file_bytes(outputPath, objectBytes);
+
+    if (keep == 1)
+        u_write_err("paper: kept library assembly in " + directory + "\n");
+    else u_remove_dir(directory);
+    return 0;
+};
+
+function<int> drv_command_asm(Ctx: c, string: input, int: libraryMode,
+                              int: runtimeSymbols) {
+    int stop = drv_frontend(c, input, libraryMode, "", runtimeSymbols);
+    if (stop == 1) return 0;
+    c.exportFunctions = 0;
+    if (libraryMode == 1) c.exportFunctions = 1;
+    string assembly = gen_generate(c);
+    if (libraryMode == 1) {
+        string name = u_library_name_from_output(u_default_output(input) + ".o");
+        if (u_is_identifier(name) == 0)
+            u_fatal("library name '" + name +
+                    "' is not a valid Paper identifier; rename the source file");
+        if (u_is_builtin_library(name) == 1 && runtimeSymbols == 0)
+            u_fatal("library name '" + name + "' is reserved for a built-in library");
+        assembly = drv_append_library_metadata(assembly, drv_library_metadata(c, name));
+    }
+    u_write_out(assembly);
+    return 0;
+};
+
+function<int> drv_command_check(Ctx: c, string: input, int: libraryMode) {
+    int stop = drv_frontend(c, input, libraryMode, "", 0);
+    if (stop == 1) return 0;
+    return 0;
+};
+
+function<int> drv_main(int: argc, Vector<string>: argv) {
+    if (argc < 2) {
+        drv_usage();
+        return 1;
+    }
+    string command = argv[1];
+    if (command == "--help" || command == "-h") {
+        drv_usage();
+        return 0;
+    }
+    if (command == "--version" || command == "-v") {
+        u_write_out("paper 2.0.0\n");
+        return 0;
+    }
+    if (command != "build" && command != "run" && command != "asm" &&
+        command != "compile" && command != "check") {
+        u_write_err("paper: unknown command '" + command + "'\n");
+        drv_usage();
+        return 1;
+    }
+
+    Ctx c;
+    int keep = 0;
+    int library = 0;
+    int runtimeSymbols = 0;
+    string runtimeObject = "";
+    int afterDash = 0;
+    string input = "";
+
+    int index = 2;
+    while (index < argc) {
+        string arg = argv[index];
+        if (afterDash == 1) {
+            c.extraArgs.append(arg);
+            index += 1;
+            continue;
+        }
+        if (arg == "--") {
+            afterDash = 1;
+            index += 1;
+            continue;
+        }
+        if (arg == "-o") {
+            if (index + 1 >= argc) {
+                u_write_err("paper: '-o' needs a path\n");
+                return 1;
+            }
+            index += 1;
+            c.outputPath = argv[index];
+            index += 1;
+            continue;
+        }
+        if (arg == "--keep") {
+            keep = 1;
+            index += 1;
+            continue;
+        }
+        if (arg == "--library") {
+            library = 1;
+            index += 1;
+            continue;
+        }
+        if (arg == "--runtime-symbols") {
+            runtimeSymbols = 1;
+            index += 1;
+            continue;
+        }
+        if (arg == "--runtime") {
+            if (index + 1 >= argc) {
+                u_write_err("paper: '--runtime' needs an object file\n");
+                return 1;
+            }
+            index += 1;
+            runtimeObject = argv[index];
+            index += 1;
+            continue;
+        }
+        if (arg == "--c-include") {
+            if (index + 1 >= argc) {
+                u_write_err("paper: '--c-include' needs a directory\n");
+                return 1;
+            }
+            index += 1;
+            c.cIncludeDirs.append(argv[index]);
+            index += 1;
+            continue;
+        }
+        if (arg == "--c-link") {
+            if (index + 1 >= argc) {
+                u_write_err("paper: '--c-link' needs a flag\n");
+                return 1;
+            }
+            index += 1;
+            c.cLinkFlags.append(argv[index]);
+            index += 1;
+            continue;
+        }
+        if (arg == "--c-flag") {
+            if (index + 1 >= argc) {
+                u_write_err("paper: '--c-flag' needs a flag\n");
+                return 1;
+            }
+            index += 1;
+            c.cCompileFlags.append(argv[index]);
+            index += 1;
+            continue;
+        }
+        if (arg == "-h" || arg == "--help") {
+            drv_usage();
+            return 0;
+        }
+        if (u_starts_with(arg, "-") == 1) {
+            u_write_err("paper: unknown option '" + arg + "'\n");
+            return 1;
+        }
+        if (input == "") input = arg;
+        else c.extraArgs.append(arg);
+        index += 1;
+    };
+
+    if (input == "") {
+        u_write_err("paper: no input file\n");
+        drv_usage();
+        return 1;
+    }
+
+    c.keepTemp = keep;
+    c.runtimeObject = runtimeObject;
+
+    if (command == "compile") {
+        if (library == 0) {
+            u_write_err("paper: 'compile' requires --library\n");
+            return 1;
+        }
+        if (c.extraArgs.length() > 0) {
+            u_write_err("paper: unexpected argument '" + c.extraArgs[0] + "'\n");
+            return 1;
+        }
+        return drv_command_compile_library(c, input, c.outputPath, keep, runtimeSymbols);
+    }
+    if (library == 1 && command != "asm" && command != "check") {
+        u_write_err("paper: --library is only valid with 'paper compile', " +
+                    "'paper asm' or 'paper check'\n");
+        return 1;
+    }
+    if (runtimeSymbols == 1 && command != "compile" && command != "asm") {
+        u_write_err("paper: --runtime-symbols is only valid with " +
+                    "'paper compile --library' or 'paper asm --library'\n");
+        return 1;
+    }
+    if (runtimeObject != "" && command != "build" && command != "run") {
+        u_write_err("paper: '--runtime' is only valid with 'paper build' " +
+                    "or 'paper run'\n");
+        return 1;
+    }
+    if (command == "build") {
+        if (c.extraArgs.length() > 0) {
+            u_write_err("paper: unexpected argument '" + c.extraArgs[0] + "'\n");
+            return 1;
+        }
+        return drv_command_build(c, input, c.outputPath, keep, runtimeObject);
+    }
+    if (command == "run") return drv_command_run(c, input, c.extraArgs, runtimeObject);
+    if (command == "asm") return drv_command_asm(c, input, library, runtimeSymbols);
+    return drv_command_check(c, input, library);
+};
+
+function<int> main(int: argc, Vector<string>: argv) {
+    return drv_main(argc, argv);
+};

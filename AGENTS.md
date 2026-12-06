@@ -7,9 +7,23 @@ This file is the living specification: keep it in sync with the implementation.
 
 Implemented in this repository:
 
-* C++17 compiler in `src/` (`./paper` after `make`).
+* C++17 stage0 compiler in `src/` (`./paper` after `make`). It is frozen as the
+  oracle for 2.0.0; `src/` is not modified by the rewrite.
+* 2.0.0 compiler written in Paper in `compiler/`: `compiler/build.sh`
+  concatenates the modules into `.build/compiler.paper` and builds it with
+  stage0. The resulting binary accepts the same CLI, emits the same assembly
+  and diagnostics and writes the same `paperlib 2` metadata. `make compiler`
+  builds it; `PAPER_BIN` selects a compiler in `tests/run.sh`.
+* Three-stage bootstrap: stage0 builds stage1, stage1 builds stage2 and stage2
+  builds stage3 from the same sources. Stage2 and stage3 pass the full suite
+  and the differential harness against stage0; see `compiler/README.md`.
+* Differential harness `tests/differential.sh` compares `paper asm` output
+  (assembly and metadata) byte-for-byte and compares stdout, stderr and exit
+  status of every case, error case, library and consumer between stage0 and the
+  Paper-hosted stages.
 * Pipeline: lexer -> recursive-descent parser -> scoped type checker -> x86-64
   assembly (GNU `as`, Intel syntax, System V ABI) -> `g++` assemble/link.
+
 * Runtime (MainLib, StdFileIO, Rnd_O, Sys, Vector) embedded as C++ source and
   compiled as an object into every executable; library objects leave runtime
   symbols undefined until a consumer links them.
@@ -45,10 +59,13 @@ Implemented in this repository:
   byte-oriented `StringMath` class library; `./install.sh` installs
   `/bin/paper` and compiles every bundled library into `/lib/paper`.
 * Paper-hosted runtime: `runtime/` contains `MainLib.paper`, `StdFileIO.paper`,
-  `Rnd_O.paper` and `Vector.paper` implementing the runtime symbols with C
-  interop (`--runtime-symbols`, merged into `runtime/paper_runtime.o` by
-  `runtime/build.sh`). `paper build/run --runtime <object>` links it instead
-  of the embedded C++ runtime. The C++ runtime stays the default.
+  `Rnd_O.paper` and `Vector.paper` implementing the runtime symbols using only
+  Paper and `inline__asm__` raw Linux x86-64 syscalls (`read`, `write`, `open`,
+  `close`, `lseek`, `fstat`, `mmap`, `exit`, `execve`, `fork`, `pipe`, `wait4`,
+  `ioctl`) with no `<C_IMPORT>`. `runtime/build.sh` compiles them with
+  `--runtime-symbols` and merges them into `runtime/paper_runtime.o`;
+  `paper build/run --runtime <object>` links it instead of the embedded C++
+  runtime. The embedded C++ runtime stays the default, as in 1.0.0.
 * Structs and classes: `struct Name { ... }` / `class Name { ... }` with
   `public`/`private` fields and methods, `this`, field defaults, `.` member
   access and heap-handle semantics. Struct-typed fields are handles, so
@@ -824,6 +841,17 @@ __C__function<double> sqrt(double: value);
 
 ## Compiler / repo map
 
+* `compiler/`: the 2.0.0 Paper-hosted compiler. `00_prelude.paper` (shared
+  records), `10_util.paper` (paths/shell/raw I/O), `20_lexer.paper`,
+  `30_parser.paper`, `40_types.paper`, `50_sema.paper` + `55_sema_expr.paper`,
+  `60_codegen.paper`, `70_library.paper` (ELF/metadata), `80_cffi.paper`,
+  `90_driver.paper` (CLI and toolchain). `compiler/build.sh` concatenates the
+  modules in that order, appends the embedded default-runtime literal read from
+  `src/runtime.cpp`, and invokes the selected stage. `compiler/README.md`
+  records the bootstrap, timings, decisions and known gaps.
+* `tests/differential.sh`: stage0-vs-stageN harness over `tests/cases`,
+  `tests/errors`, `tests/libs` and every consumer; `paper asm` output,
+  stdout/stderr and exit status must match byte-for-byte.
 * `src/lexer.*`: tokens, escapes, comments, UTF-8 handling in literals, raw
   `inline__asm__` body scanning, C import/lib tags, raw C function bodies.
 * `src/parser.*`: recursive descent + precedence climbing; top-level `const`
@@ -849,21 +877,23 @@ __C__function<double> sqrt(double: value);
 * `src/runtime.cpp`: embedded MainLib/StdFileIO/Rnd_O/Vector runtime source
   written and compiled per build. Implements bytes, numeric parsing, random
   access file I/O, Sys and eprint alongside the original runtime.
-* `runtime/`: Paper-hosted runtime (`MainLib.paper`, `StdFileIO.paper`,
+* `runtime/`: pure-Paper runtime (`MainLib.paper`, `StdFileIO.paper`,
   `Rnd_O.paper`, `Vector.paper`). `runtime/build.sh` (or `make runtime`)
   compiles each with `--runtime-symbols` (asm names `paper_<name>`), merges
   them with `ld -r` into `runtime/paper_runtime.o`; `paper build/run --runtime
-  <object>` links that object instead of the embedded C++ source. Shared C
-  headers in `runtime/` describe the low-level layouts; C bodies embed the
-  byte-level work, while Paper functions own the exported symbols. The C++
-  runtime remains the default.
+  <object>` links that object instead of the embedded C++ source. The runtime
+  uses only Paper plus raw syscalls (`read`, `write`, `open`, `close`, `lseek`,
+  `fstat`, `mmap`, `exit`, `execve`, `fork`, `pipe`, `wait4`, `ioctl`); byte
+  and tag work lives in inline assembly, and `%g`/`parse_int`/`parse_float` are
+  implemented in Paper. The embedded C++ runtime remains the default.
 * `src/main.cpp`: CLI (`build`, `run`, `compile --library`, `asm`, `check`),
   `--runtime <object>`, `--runtime-symbols`, temp dirs, library object
   assembly, C bridge compilation, `--c-include`/`--c-flag`/`--c-link`,
   toolchain.
 * `examples/`, `tests/` (cases + error cases; expected stdout/stderr/exit).
   `examples/README.md` indexes the examples and argv usage. `tests/run.sh`
-  builds the Paper runtime and runs a representative slice with `--runtime`.
+  takes `PAPER_BIN` (default `./paper`), builds the Paper runtime and runs a
+  representative slice with `--runtime`.
 * `math/math.paper`: the bundled pure-Paper math library; `install.sh` compiles
   it to `/lib/paper/math.o`.
 * `StringMath/StringMath.paper`: the bundled byte-string class library;
@@ -879,8 +909,12 @@ __C__function<double> sqrt(double: value);
   only when the direct write is refused.
 * `docs.html`: complete self-contained language reference (topics, subtopics,
   grammar, quick reference). Keep it in sync with this file and `README.md`.
-* Build: `make`; test: `make test`; Paper runtime: `make runtime`; compiler
-  flags: `-std=c++17 -O2 -Wall -Wextra -Wpedantic` (clean).
+* Build: `make` (stage0); `make compiler` (stage1 via `compiler/build.sh`,
+  which needs `python3` and `src/runtime.cpp`); test:
+  `PAPER_BIN=compiler/.build/paperc make test` or `PAPER_BIN=... ./tests/run.sh`;
+  differential: `./tests/differential.sh ./paper compiler/.build/paperc`;
+  Paper runtime: `make runtime`; compiler flags:
+  `-std=c++17 -O2 -Wall -Wextra -Wpedantic` (clean).
 
 When changing the language: add/adjust lexer/parser/sema/codegen, add tests,
 and update this file plus `README.md` and `docs.html`. Keep codegen and the ABI
@@ -933,6 +967,19 @@ library search/link behavior in sync, and keep failure paths fail-closed
 * The Paper-hosted runtime in `runtime/` is optional and not the default. It
   passes the representative `make test` slice; the C++ runtime in
   `src/runtime.cpp` remains canonical for ABI changes.
+* With `--runtime`, Paper output uses raw `write` syscalls while C code linked
+  through the bridge may buffer in libc `stdio`; mixed C/Paper output can reorder
+  at exit. The `PaperWindow` example is unaffected because X11 does not write
+  stdout.
+* The compiler's string literals are NUL-terminated, so a literal containing an
+  embedded `\0` is truncated at that byte in generated `.byte` data. `parse_int`
+  rejects `"-9223372036854775808"` as overflow instead of producing `INT64_MIN`.
+  `%g` formatting is implemented in Paper and approximates subnormal/shortest
+  round-trip edge cases.
+* The 2.0.0 driver shells out to `mktemp`, `realpath`, `test`, `rm` and `mkdir`
+  where stage0 used libc/filesystem. `compiler/build.sh` reads the default
+  runtime source from `src/runtime.cpp`, so building the compiler needs `src/`
+  present.
 * `main` accepts `argc` and either a `Vector<string>` or raw `string*` `argv`;
   the raw form cannot be indexed in Paper.
 * Driver requires `g++`/GNU as; set `PAPER_CXX` to override the C++ driver.

@@ -86,7 +86,7 @@ if [ -d "$root/runtime" ]; then
     for name in MainLib StdFileIO Rnd_O Vector; do
         if ! PAPER_LIBDIR="$staging" "$bindir/paper" compile \
             "$root/runtime/$name.paper" --library --runtime-symbols \
-            -o "$staging/$name.o" --c-include "$root/runtime" >/dev/null 2>&1; then
+            -o "$staging/$name.o" >/dev/null 2>&1; then
             printf '    %s failed, keeping the C++ runtime only\n' "$name" >&2
             runtime_ok=0
             break

@@ -1,0 +1,1316 @@
+// Paper 2.0.0 compiler — x86-64 code generation. The emitted assembly mirrors
+// the C++ stage0 output instruction for instruction so the ABI, stack frames
+// and ABI quirks stay identical.
+
+function<string> gen_hex64(int64: value) {
+    bytes out = bytes_from_string("0x");
+    out.append_int(value, 16);
+    return out.to_string();
+};
+
+function<int> gen_align16(int: value) {
+    return (value + 15) & (~15);
+};
+
+function<int> gen_word_count(Type: typ) {
+    if (typ.kind == T_DYNAMIC) return 2;
+    return 1;
+};
+
+function<string> gen_reg64(int: index) {
+    if (index == 0) return "rdi";
+    if (index == 1) return "rsi";
+    if (index == 2) return "rdx";
+    if (index == 3) return "rcx";
+    if (index == 4) return "r8";
+    if (index == 5) return "r9";
+    return "rax";
+};
+
+function<string> gen_mem(int: offset) {
+    string result = "[rbp";
+    if (offset >= 0) result = result + "+";
+    result = result + u_itoa(offset);
+    result = result + "]";
+    return result;
+};
+
+function<string> gen_label(Ctx: c, string: prefix) {
+    string label = ".L" + prefix + u_itoa(c.labelCounter);
+    c.labelCounter = c.labelCounter + 1;
+    return label;
+};
+
+function<void> gen_o(Ctx: c, string: line) {
+    c.bodyBuf.append_string("    ");
+    c.bodyBuf.append_string(line);
+    c.bodyBuf.append_char('\n');
+};
+
+function<void> gen_text(Ctx: c, string: line) {
+    c.textBuf.append_string(line);
+};
+
+function<int> gen_alloc_slot(Ctx: c, Type: typ) {
+    int size = 8;
+    if (typ.kind == T_DYNAMIC) size = 16;
+    c.nextLocal = c.nextLocal + size;
+    return -c.nextLocal;
+};
+
+function<StructDef> gen_struct_info(Ctx: c, string: name) {
+    int64 index = 0;
+    while (index < c.codegenStructs.length()) {
+        if (c.codegenStructs[index].name == name) return c.codegenStructs[index];
+        index += 1;
+    };
+    StructDef missing;
+    return missing;
+};
+
+function<void> gen_assign_slots(Ctx: c, Node: stmt) {
+    if (stmt.kind == N_VARDECL) {
+        stmt.var.slot = gen_alloc_slot(c, stmt.declType);
+        return;
+    }
+    if (stmt.kind == N_BLOCK) {
+        int64 index = 0;
+        while (index < stmt.kids.length()) {
+            gen_assign_slots(c, stmt.kids[index]);
+            index += 1;
+        };
+        return;
+    }
+    if (stmt.kind == N_IF) {
+        gen_assign_slots(c, stmt.b);
+        if ((stmt.flags & F_HAS_ELSE) != 0) gen_assign_slots(c, stmt.c);
+        return;
+    }
+    if (stmt.kind == N_WHILE) {
+        gen_assign_slots(c, stmt.b);
+        return;
+    }
+};
+
+function<Vector<ParamLoc>> gen_param_locations(Func: fn) {
+    Vector<ParamLoc> locations;
+    int regSlot = 0;
+    int stackOffset = 0;
+    int spilling = 0;
+    int64 index = 0;
+    while (index < fn.params.length()) {
+        int words = gen_word_count(fn.params[index].typ);
+        if (spilling == 0 && regSlot + words <= 6) {
+            ParamLoc location;
+            location.inReg = 1;
+            location.reg = regSlot;
+            location.stackOffset = 0;
+            locations.append(location);
+            regSlot += words;
+        } else {
+            spilling = 1;
+            ParamLoc location;
+            location.inReg = 0;
+            location.reg = -1;
+            location.stackOffset = stackOffset;
+            locations.append(location);
+            stackOffset += words * 8;
+        }
+        index += 1;
+    };
+    return locations;
+};
+
+function<void> gen_push_value(Ctx: c, Type: typ) {
+    if (typ.kind == T_DYNAMIC) {
+        gen_o(c, "sub rsp, 16");
+        gen_o(c, "mov qword ptr [rsp], rax");
+        gen_o(c, "mov qword ptr [rsp+8], rdx");
+        c.stackWords = c.stackWords + 2;
+        return;
+    }
+    if (typ.kind == T_FLOAT32 || typ.kind == T_FLOAT64) gen_o(c, "movq rax, xmm0");
+    gen_o(c, "push rax");
+    c.stackWords = c.stackWords + 1;
+};
+
+function<void> gen_pop_scalar(Ctx: c, string: reg) {
+    gen_o(c, "pop " + reg);
+    c.stackWords = c.stackWords - 1;
+};
+
+function<void> gen_pop_xmm(Ctx: c, string: reg) {
+    gen_o(c, "movsd " + reg + ", qword ptr [rsp]");
+    gen_o(c, "add rsp, 8");
+    c.stackWords = c.stackWords - 1;
+};
+
+function<void> gen_pop_dynamic(Ctx: c, string: tagReg, string: payloadReg) {
+    gen_o(c, "mov " + tagReg + ", qword ptr [rsp]");
+    gen_o(c, "mov " + payloadReg + ", qword ptr [rsp+8]");
+    gen_o(c, "add rsp, 16");
+    c.stackWords = c.stackWords - 2;
+};
+
+function<void> gen_load(Ctx: c, Type: typ, int: slot) {
+    if (typ.kind == T_BOOL) gen_o(c, "movzx eax, byte ptr " + gen_mem(slot));
+    else if (typ.kind == T_INT8 || typ.kind == T_CHAR)
+        gen_o(c, "movsx rax, byte ptr " + gen_mem(slot));
+    else if (typ.kind == T_INT16) gen_o(c, "movsx rax, word ptr " + gen_mem(slot));
+    else if (typ.kind == T_INT32) gen_o(c, "movsxd rax, dword ptr " + gen_mem(slot));
+    else if (typ.kind == T_FLOAT32) gen_o(c, "movss xmm0, dword ptr " + gen_mem(slot));
+    else if (typ.kind == T_FLOAT64) gen_o(c, "movsd xmm0, qword ptr " + gen_mem(slot));
+    else if (typ.kind == T_DYNAMIC) {
+        gen_o(c, "mov rax, qword ptr " + gen_mem(slot));
+        gen_o(c, "mov rdx, qword ptr " + gen_mem(slot + 8));
+    } else gen_o(c, "mov rax, qword ptr " + gen_mem(slot));
+};
+
+function<void> gen_store(Ctx: c, Type: typ, int: slot) {
+    if (typ.kind == T_BOOL || typ.kind == T_INT8 || typ.kind == T_CHAR)
+        gen_o(c, "mov byte ptr " + gen_mem(slot) + ", al");
+    else if (typ.kind == T_INT16) gen_o(c, "mov word ptr " + gen_mem(slot) + ", ax");
+    else if (typ.kind == T_INT32) gen_o(c, "mov dword ptr " + gen_mem(slot) + ", eax");
+    else if (typ.kind == T_FLOAT32) gen_o(c, "movss dword ptr " + gen_mem(slot) + ", xmm0");
+    else if (typ.kind == T_FLOAT64) gen_o(c, "movsd qword ptr " + gen_mem(slot) + ", xmm0");
+    else if (typ.kind == T_DYNAMIC) {
+        gen_o(c, "mov qword ptr " + gen_mem(slot) + ", rax");
+        gen_o(c, "mov qword ptr " + gen_mem(slot + 8) + ", rdx");
+    } else gen_o(c, "mov qword ptr " + gen_mem(slot) + ", rax");
+};
+
+function<void> gen_zero(Ctx: c, Type: typ, int: slot) {
+    if (typ.kind == T_BOOL || typ.kind == T_INT8 || typ.kind == T_CHAR)
+        gen_o(c, "mov byte ptr " + gen_mem(slot) + ", 0");
+    else if (typ.kind == T_INT16) gen_o(c, "mov word ptr " + gen_mem(slot) + ", 0");
+    else if (typ.kind == T_INT32) gen_o(c, "mov dword ptr " + gen_mem(slot) + ", 0");
+    else if (typ.kind == T_FLOAT32) gen_o(c, "mov dword ptr " + gen_mem(slot) + ", 0");
+    else if (typ.kind == T_FLOAT64) gen_o(c, "mov qword ptr " + gen_mem(slot) + ", 0");
+    else if (typ.kind == T_DYNAMIC) {
+        gen_o(c, "mov qword ptr " + gen_mem(slot) + ", 0");
+        gen_o(c, "mov qword ptr " + gen_mem(slot + 8) + ", 0");
+    } else gen_o(c, "mov qword ptr " + gen_mem(slot) + ", 0");
+};
+
+function<void> gen_load_through(Ctx: c, Type: typ, string: ptrReg) {
+    string base = "[" + ptrReg + "]";
+    string base8 = "[" + ptrReg + "+8]";
+    if (typ.kind == T_BOOL) gen_o(c, "movzx eax, byte ptr " + base);
+    else if (typ.kind == T_INT8 || typ.kind == T_CHAR)
+        gen_o(c, "movsx rax, byte ptr " + base);
+    else if (typ.kind == T_INT16) gen_o(c, "movsx rax, word ptr " + base);
+    else if (typ.kind == T_INT32) gen_o(c, "movsxd rax, dword ptr " + base);
+    else if (typ.kind == T_FLOAT32) gen_o(c, "movss xmm0, dword ptr " + base);
+    else if (typ.kind == T_FLOAT64) gen_o(c, "movsd xmm0, qword ptr " + base);
+    else if (typ.kind == T_DYNAMIC) {
+        gen_o(c, "mov rdx, qword ptr " + base8);
+        gen_o(c, "mov rax, qword ptr " + base);
+    } else gen_o(c, "mov rax, qword ptr " + base);
+};
+
+function<void> gen_store_through(Ctx: c, Type: typ, string: ptrReg) {
+    string base = "[" + ptrReg + "]";
+    string base8 = "[" + ptrReg + "+8]";
+    if (typ.kind == T_BOOL || typ.kind == T_INT8 || typ.kind == T_CHAR)
+        gen_o(c, "mov byte ptr " + base + ", al");
+    else if (typ.kind == T_INT16) gen_o(c, "mov word ptr " + base + ", ax");
+    else if (typ.kind == T_INT32) gen_o(c, "mov dword ptr " + base + ", eax");
+    else if (typ.kind == T_FLOAT32) gen_o(c, "movss dword ptr " + base + ", xmm0");
+    else if (typ.kind == T_FLOAT64) gen_o(c, "movsd qword ptr " + base + ", xmm0");
+    else if (typ.kind == T_DYNAMIC) {
+        gen_o(c, "mov qword ptr " + base + ", rax");
+        gen_o(c, "mov qword ptr " + base8 + ", rdx");
+    } else gen_o(c, "mov qword ptr " + base + ", rax");
+};
+
+function<void> gen_runtime_call(Ctx: c, string: name) {
+    int pad = 0;
+    if (c.stackWords % 2 != 0) pad = 1;
+    if (pad == 1) {
+        gen_o(c, "sub rsp, 8");
+        c.stackWords = c.stackWords + 1;
+    }
+    gen_o(c, "call " + name);
+    if (pad == 1) {
+        gen_o(c, "add rsp, 8");
+        c.stackWords = c.stackWords - 1;
+    }
+};
+
+function<void> gen_emit_field_defaults(Ctx: c, Type: typ, int: slot) {
+    StructDef info = gen_struct_info(c, typ.name);
+    if (info.name == "") return;
+    c.defaultStack.append(typ.name);
+    int64 index = 0;
+    while (index < info.fields.length()) {
+        Field field = info.fields[index];
+        int offset = field.offset;
+        if (field.typ.kind == T_STRUCT && field.init.kind == 0) {
+            int cyclic = 0;
+            int64 stackIndex = 0;
+            while (stackIndex < c.defaultStack.length()) {
+                if (c.defaultStack[stackIndex] == field.typ.name) {
+                    cyclic = 1;
+                    break;
+                }
+                stackIndex += 1;
+            };
+            if (cyclic == 1) {
+                index += 1;
+                continue;
+            }
+            int scratch = gen_alloc_slot(c, type_pointer_to(type_string()));
+            gen_o(c, "mov edi, " + u_itoa(field.typ.size));
+            gen_runtime_call(c, "paper_alloc");
+            gen_o(c, "mov qword ptr " + gen_mem(scratch) + ", rax");
+            gen_o(c, "mov rcx, qword ptr " + gen_mem(slot));
+            gen_o(c, "mov qword ptr [rcx+" + u_itoa(offset) + "], rax");
+            gen_emit_field_defaults(c, field.typ, scratch);
+            index += 1;
+            continue;
+        }
+        if (field.typ.kind == T_VECTOR && field.init.kind == 0) {
+            gen_o(c, "mov edi, " + u_itoa(type_size(field.typ.elem)));
+            gen_runtime_call(c, "paper_vec_create");
+            gen_o(c, "mov rcx, qword ptr " + gen_mem(slot));
+            gen_o(c, "mov qword ptr [rcx+" + u_itoa(offset) + "], rax");
+            index += 1;
+            continue;
+        }
+        if (field.typ.kind == T_BYTES && field.init.kind == 0) {
+            gen_o(c, "xor edi, edi");
+            gen_runtime_call(c, "paper_bytes_alloc");
+            gen_o(c, "mov rcx, qword ptr " + gen_mem(slot));
+            gen_o(c, "mov qword ptr [rcx+" + u_itoa(offset) + "], rax");
+            index += 1;
+            continue;
+        }
+        if (field.init.kind == 0) {
+            index += 1;
+            continue;
+        }
+        gen_emit_expr(c, field.init);
+        gen_o(c, "mov rcx, qword ptr " + gen_mem(slot));
+        if (offset != 0) gen_o(c, "add rcx, " + u_itoa(offset));
+        if (field.typ.kind == T_STRUCT)
+            gen_o(c, "mov qword ptr [rcx], rax");
+        else gen_store_through(c, field.typ, "rcx");
+        index += 1;
+    };
+    c.defaultStack = gen_drop_last_string(c.defaultStack);
+};
+
+function<Vector<string>> gen_drop_last_string(Vector<string>: values) {
+    Vector<string> result;
+    int64 index = 0;
+    while (index + 1 < values.length()) {
+        result.append(values[index]);
+        index += 1;
+    };
+    return result;
+};
+
+function<void> gen_emit_index_store(Ctx: c, Node: target, Node: value) {
+    Type container = target.a.typ;
+    if (container.kind == T_BYTES) {
+        gen_emit_expr(c, target.a);
+        gen_o(c, "push rax");
+        c.stackWords = c.stackWords + 1;
+        gen_emit_expr(c, target.b);
+        gen_o(c, "push rax");
+        c.stackWords = c.stackWords + 1;
+        gen_emit_expr(c, value);
+        gen_o(c, "push rax");
+        c.stackWords = c.stackWords + 1;
+        gen_o(c, "mov rdi, qword ptr [rsp+16]");
+        gen_o(c, "mov rsi, qword ptr [rsp+8]");
+        gen_runtime_call(c, "paper_bytes_extend");
+        gen_o(c, "mov rcx, rax");
+        gen_o(c, "mov al, byte ptr [rsp]");
+        gen_o(c, "mov byte ptr [rcx], al");
+        gen_o(c, "add rsp, 24");
+        c.stackWords = c.stackWords - 3;
+        return;
+    }
+
+    Type vectorType = target.a.typ;
+    Type element = vectorType.elem;
+    int valueWords = gen_word_count(element);
+    int valueBytes = valueWords * 8;
+
+    gen_emit_expr(c, target.a);
+    gen_o(c, "push rax");
+    c.stackWords = c.stackWords + 1;
+    gen_emit_expr(c, target.b);
+    gen_o(c, "push rax");
+    c.stackWords = c.stackWords + 1;
+    gen_emit_expr(c, value);
+    gen_push_value(c, element);
+
+    gen_o(c, "mov rsi, qword ptr [rsp+" + u_itoa(valueBytes) + "]");
+    gen_o(c, "mov rdi, qword ptr [rsp+" + u_itoa(valueBytes + 8) + "]");
+    gen_runtime_call(c, "paper_vec_extend");
+    gen_o(c, "mov r10, rax");
+    if (element.kind == T_DYNAMIC) {
+        gen_o(c, "mov rax, qword ptr [rsp]");
+        gen_o(c, "mov rdx, qword ptr [rsp+8]");
+    } else if (element.kind == T_FLOAT32) {
+        gen_o(c, "movss xmm0, dword ptr [rsp]");
+    } else if (element.kind == T_FLOAT64) {
+        gen_o(c, "movsd xmm0, qword ptr [rsp]");
+    } else {
+        gen_o(c, "mov rax, qword ptr [rsp]");
+    }
+    gen_o(c, "add rsp, " + u_itoa(valueBytes + 16));
+    c.stackWords = c.stackWords - valueWords - 2;
+    gen_store_through(c, element, "r10");
+};
+
+function<void> gen_emit_vector_append(Ctx: c, Node: expr) {
+    Type vectorType = expr.a.typ;
+    Type element = vectorType.elem;
+    int valueWords = gen_word_count(element);
+    int valueBytes = valueWords * 8;
+
+    gen_emit_expr(c, expr.a);
+    gen_o(c, "push rax");
+    c.stackWords = c.stackWords + 1;
+    gen_emit_expr(c, expr.b);
+    gen_push_value(c, element);
+
+    gen_o(c, "mov rdi, qword ptr [rsp+" + u_itoa(valueBytes) + "]");
+    gen_runtime_call(c, "paper_vec_push");
+    gen_o(c, "mov r10, rax");
+    if (element.kind == T_DYNAMIC) {
+        gen_o(c, "mov rax, qword ptr [rsp]");
+        gen_o(c, "mov rdx, qword ptr [rsp+8]");
+    } else if (element.kind == T_FLOAT32) {
+        gen_o(c, "movss xmm0, dword ptr [rsp]");
+    } else if (element.kind == T_FLOAT64) {
+        gen_o(c, "movsd xmm0, qword ptr [rsp]");
+    } else {
+        gen_o(c, "mov rax, qword ptr [rsp]");
+    }
+    gen_o(c, "add rsp, " + u_itoa(valueBytes + 8));
+    c.stackWords = c.stackWords - valueWords - 1;
+    gen_store_through(c, element, "r10");
+};
+
+function<void> gen_emit_struct_index_update(Ctx: c, Node: expr) {
+    Type element = expr.elemType;
+    Type keyType = expr.auxFn.params[1].typ;
+    Type valueType = expr.fn.params[2].typ;
+
+    int receiverSlot = gen_alloc_slot(c, type_int64());
+    int keySlot = gen_alloc_slot(c, keyType);
+    int tempSlot = gen_alloc_slot(c, element);
+    int valueSlot = gen_alloc_slot(c, valueType);
+    expr.var.slot = tempSlot;
+
+    gen_emit_expr(c, expr.a);
+    gen_o(c, "mov qword ptr " + gen_mem(receiverSlot) + ", rax");
+    gen_emit_expr(c, expr.b);
+    gen_store(c, keyType, keySlot);
+
+    gen_o(c, "mov rdi, qword ptr " + gen_mem(receiverSlot));
+    gen_o(c, "mov rsi, qword ptr " + gen_mem(keySlot));
+    gen_runtime_call(c, expr.auxFn.asmName);
+    if (element.kind == T_DYNAMIC) {
+        gen_o(c, "mov qword ptr " + gen_mem(tempSlot) + ", rax");
+        gen_o(c, "mov qword ptr " + gen_mem(tempSlot + 8) + ", rdx");
+    } else {
+        gen_o(c, "mov qword ptr " + gen_mem(tempSlot) + ", rax");
+    }
+
+    gen_emit_expr(c, expr.kids[0]);
+    gen_store(c, valueType, valueSlot);
+
+    gen_o(c, "mov rdi, qword ptr " + gen_mem(receiverSlot));
+    gen_o(c, "mov rsi, qword ptr " + gen_mem(keySlot));
+    if (valueType.kind == T_DYNAMIC) {
+        gen_o(c, "mov rdx, qword ptr " + gen_mem(valueSlot));
+        gen_o(c, "mov rcx, qword ptr " + gen_mem(valueSlot + 8));
+    } else {
+        gen_o(c, "mov rdx, qword ptr " + gen_mem(valueSlot));
+    }
+    gen_runtime_call(c, expr.fn.asmName);
+};
+
+function<void> gen_emit_inline_asm(Ctx: c, string: text) {
+    Vector<string> lines = u_split_on(text, 10);
+    int64 index = 0;
+    while (index < lines.length()) {
+        string line = lines[index];
+        if (u_ends_with(line, "\r"))
+            line = u_slice(bytes_from_string(line), 0, strlen(line) - 1);
+        if (u_trim(line) != "") gen_o(c, line);
+        index += 1;
+    };
+};
+
+
+function<void> gen_emit_unary(Ctx: c, Node: expr) {
+    gen_emit_expr(c, expr.a);
+    if (expr.s == "!") {
+        gen_o(c, "test al, al");
+        gen_o(c, "sete al");
+        gen_o(c, "movzx eax, al");
+    } else if (expr.s == "-") {
+        if (expr.typ.kind == T_DYNAMIC) {
+            gen_o(c, "mov rdi, rax");
+            gen_o(c, "mov rsi, rdx");
+            gen_runtime_call(c, "paper_dyn_neg");
+        } else if (expr.typ.kind == T_FLOAT32) {
+            gen_o(c, "mov eax, 0x80000000");
+            gen_o(c, "movd xmm1, eax");
+            gen_o(c, "xorps xmm0, xmm1");
+        } else if (expr.typ.kind == T_FLOAT64) {
+            gen_o(c, "movabs rax, 0x8000000000000000");
+            gen_o(c, "movq xmm1, rax");
+            gen_o(c, "xorpd xmm0, xmm1");
+        } else {
+            gen_o(c, "neg rax");
+        }
+    } else if (expr.s == "~") {
+        gen_o(c, "not rax");
+    }
+};
+
+function<void> gen_emit_dynamic_compare(Ctx: c, Node: expr) {
+    gen_emit_expr(c, expr.a);
+    gen_push_value(c, expr.a.typ);
+    gen_emit_expr(c, expr.b);
+    gen_o(c, "mov r8, rdx");
+    gen_o(c, "mov r9, rax");
+    gen_pop_dynamic(c, "rdi", "rsi");
+    gen_o(c, "mov rdx, r9");
+    gen_o(c, "mov rcx, r8");
+    gen_runtime_call(c, "paper_dyn_eq");
+    if (expr.s == "!=") gen_o(c, "xor eax, 1");
+};
+
+function<void> gen_emit_dynamic_binary(Ctx: c, Node: expr, string: name) {
+    gen_emit_expr(c, expr.a);
+    gen_push_value(c, expr.a.typ);
+    gen_emit_expr(c, expr.b);
+    gen_o(c, "mov r8, rdx");
+    gen_o(c, "mov r9, rax");
+    gen_pop_dynamic(c, "rdi", "rsi");
+    gen_o(c, "mov rdx, r9");
+    gen_o(c, "mov rcx, r8");
+    gen_runtime_call(c, name);
+};
+
+function<void> gen_emit_string_compare(Ctx: c, Node: expr) {
+    gen_emit_expr(c, expr.a);
+    gen_push_value(c, expr.a.typ);
+    gen_emit_expr(c, expr.b);
+    gen_o(c, "mov rsi, rax");
+    gen_pop_scalar(c, "rdi");
+    string helper = "paper_str_eq";
+    if (expr.a.typ.kind == T_WSTRING) helper = "paper_wstr_eq";
+    else if (expr.a.typ.kind == T_UTF16) helper = "paper_u16_eq";
+    gen_runtime_call(c, helper);
+    if (expr.s == "!=") gen_o(c, "xor eax, 1");
+};
+
+function<void> gen_emit_string_concat(Ctx: c, Node: expr) {
+    gen_emit_expr(c, expr.a);
+    gen_push_value(c, expr.a.typ);
+    gen_emit_expr(c, expr.b);
+    gen_o(c, "mov rsi, rax");
+    gen_pop_scalar(c, "rdi");
+    gen_runtime_call(c, "paper_str_concat");
+};
+
+function<void> gen_emit_binary(Ctx: c, Node: expr) {
+    string op = expr.s;
+    Type typ = expr.a.typ;
+
+    if (op == "&&" || op == "||") {
+        string shortLabel = gen_label(c, "logic");
+        string endLabel = gen_label(c, "logicend");
+        gen_emit_expr(c, expr.a);
+        gen_o(c, "test al, al");
+        if (op == "&&") gen_o(c, "jz " + shortLabel);
+        else gen_o(c, "jnz " + shortLabel);
+        gen_emit_expr(c, expr.b);
+        gen_o(c, "test al, al");
+        gen_o(c, "setne al");
+        gen_o(c, "movzx eax, al");
+        gen_o(c, "jmp " + endLabel);
+        gen_o(c, shortLabel + ":");
+        if (op == "&&") gen_o(c, "mov eax, 0");
+        else gen_o(c, "mov eax, 1");
+        gen_o(c, endLabel + ":");
+        return;
+    }
+
+    if ((op == "==" || op == "!=") && typ.kind == T_DYNAMIC) {
+        gen_emit_dynamic_compare(c, expr);
+        return;
+    }
+    if ((op == "==" || op == "!=") && type_is_string_like(typ) == 1) {
+        gen_emit_string_compare(c, expr);
+        return;
+    }
+    if (op == "+" && typ.kind == T_STRING) {
+        gen_emit_string_concat(c, expr);
+        return;
+    }
+
+    if (typ.kind == T_DYNAMIC) {
+        if (op == "+" || op == "-" || op == "*" || op == "/" || op == "%") {
+            string helper = "paper_dyn_add";
+            if (op == "-") helper = "paper_dyn_sub";
+            else if (op == "*") helper = "paper_dyn_mul";
+            else if (op == "/") helper = "paper_dyn_div";
+            else if (op == "%") helper = "paper_dyn_mod";
+            gen_emit_dynamic_binary(c, expr, helper);
+            return;
+        }
+        if (op == "<" || op == ">" || op == "<=" || op == ">=") {
+            gen_emit_dynamic_binary(c, expr, "paper_dyn_cmp");
+            gen_o(c, "cmp rax, 0");
+            if (op == "<") gen_o(c, "setl al");
+            else if (op == ">") gen_o(c, "setg al");
+            else if (op == "<=") gen_o(c, "setle al");
+            else gen_o(c, "setge al");
+            gen_o(c, "movzx eax, al");
+            return;
+        }
+    }
+
+    if (op == "<<" || op == ">>") {
+        gen_emit_expr(c, expr.a);
+        gen_push_value(c, expr.a.typ);
+        gen_emit_expr(c, expr.b);
+        gen_o(c, "mov rcx, rax");
+        gen_pop_scalar(c, "r10");
+        gen_o(c, "mov rax, r10");
+        if (op == "<<") gen_o(c, "shl rax, cl");
+        else gen_o(c, "sar rax, cl");
+        return;
+    }
+
+    int isFloat = type_is_float(typ);
+    gen_emit_expr(c, expr.a);
+    gen_push_value(c, expr.a.typ);
+    gen_emit_expr(c, expr.b);
+
+    if (isFloat == 1) {
+        gen_pop_xmm(c, "xmm1");
+        string suffix = "sd";
+        if (typ.kind == T_FLOAT32) suffix = "ss";
+        if (op == "+" || op == "-" || op == "*" || op == "/") {
+            string instruction = "div";
+            if (op == "+") instruction = "add";
+            else if (op == "-") instruction = "sub";
+            else if (op == "*") instruction = "mul";
+            gen_o(c, instruction + suffix + " xmm1, xmm0");
+            gen_o(c, "mov" + suffix + " xmm0, xmm1");
+            return;
+        }
+        gen_o(c, "ucomi" + suffix + " xmm1, xmm0");
+        if (op == "==") {
+            gen_o(c, "sete al");
+            gen_o(c, "setnp cl");
+            gen_o(c, "and al, cl");
+        } else if (op == "!=") {
+            gen_o(c, "setne al");
+            gen_o(c, "setp cl");
+            gen_o(c, "or al, cl");
+        } else if (op == "<") {
+            gen_o(c, "setb al");
+            gen_o(c, "setnp cl");
+            gen_o(c, "and al, cl");
+        } else if (op == ">") {
+            gen_o(c, "seta al");
+        } else if (op == "<=") {
+            gen_o(c, "setbe al");
+            gen_o(c, "setnp cl");
+            gen_o(c, "and al, cl");
+        } else if (op == ">=") {
+            gen_o(c, "setae al");
+        }
+        gen_o(c, "movzx eax, al");
+        return;
+    }
+
+    gen_pop_scalar(c, "r10");
+
+    if (op == "==" || op == "!=" || op == "<" || op == ">" || op == "<=" ||
+        op == ">=") {
+        gen_o(c, "cmp r10, rax");
+        if (op == "==") gen_o(c, "sete al");
+        else if (op == "!=") gen_o(c, "setne al");
+        else if (op == "<") gen_o(c, "setl al");
+        else if (op == ">") gen_o(c, "setg al");
+        else if (op == "<=") gen_o(c, "setle al");
+        else gen_o(c, "setge al");
+        gen_o(c, "movzx eax, al");
+        return;
+    }
+
+    if (op == "/" || op == "%") {
+        string ok = gen_label(c, "divok");
+        gen_o(c, "test rax, rax");
+        gen_o(c, "jne " + ok);
+        gen_o(c, "call paper_divzero");
+        gen_o(c, "ud2");
+        gen_o(c, ok + ":");
+        gen_o(c, "mov r8, rax");
+        gen_o(c, "mov rax, r10");
+        gen_o(c, "cqo");
+        gen_o(c, "idiv r8");
+        if (op == "%") gen_o(c, "mov rax, rdx");
+        return;
+    }
+
+    if (op == "+" || op == "-" || op == "*" || op == "&" || op == "|" ||
+        op == "^") {
+        if (op == "+") gen_o(c, "add r10, rax");
+        else if (op == "-") gen_o(c, "sub r10, rax");
+        else if (op == "*") gen_o(c, "imul r10, rax");
+        else if (op == "&") gen_o(c, "and r10, rax");
+        else if (op == "|") gen_o(c, "or r10, rax");
+        else gen_o(c, "xor r10, rax");
+        gen_o(c, "mov rax, r10");
+        return;
+    }
+
+    gen_o(c, "ud2");
+};
+
+function<void> gen_emit_cast(Ctx: c, Type: from, Type: to) {
+    if (type_same(from, to) == 1) return;
+    if (to.kind == T_DYNAMIC) {
+        if (from.kind == T_FLOAT32) {
+            gen_o(c, "cvtss2sd xmm0, xmm0");
+            gen_o(c, "movq rdx, xmm0");
+        } else if (from.kind == T_FLOAT64) {
+            gen_o(c, "movq rdx, xmm0");
+        } else {
+            gen_o(c, "mov rdx, rax");
+        }
+        gen_o(c, "mov eax, " + u_itoa(type_tag(from)));
+        return;
+    }
+    if (from.kind == T_DYNAMIC) {
+        gen_emit_dynamic_unpack(c, to);
+        return;
+    }
+    if (type_is_numeric(from) == 1 && type_is_numeric(to) == 1) {
+        gen_emit_numeric_convert(c, from, to);
+        return;
+    }
+    if ((type_is_integer(from) == 1 && to.kind == T_POINTER) ||
+        (from.kind == T_POINTER && type_is_integer(to) == 1))
+        return;
+    if ((from.kind == T_STRING || from.kind == T_POINTER) &&
+        (to.kind == T_STRING || to.kind == T_POINTER))
+        return;
+    if ((from.kind == T_STRUCT && to.kind == T_POINTER) ||
+        (from.kind == T_POINTER && to.kind == T_STRUCT))
+        return;
+    gen_o(c, "ud2");
+};
+
+function<void> gen_emit_numeric_convert(Ctx: c, Type: from, Type: to) {
+    if (to.kind == T_BOOL) {
+        if (type_is_float(from) == 1) {
+            string suffix = "sd";
+            if (from.kind == T_FLOAT32) suffix = "ss";
+            gen_o(c, "pxor xmm1, xmm1");
+            gen_o(c, "ucomi" + suffix + " xmm0, xmm1");
+            gen_o(c, "setne al");
+            gen_o(c, "setp cl");
+            gen_o(c, "or al, cl");
+            gen_o(c, "movzx eax, al");
+        } else {
+            gen_o(c, "test rax, rax");
+            gen_o(c, "setne al");
+            gen_o(c, "movzx eax, al");
+        }
+        return;
+    }
+    int toInt = 0;
+    if (to.kind == T_CHAR || to.kind == T_INT8 || to.kind == T_INT16 ||
+        to.kind == T_INT32 || to.kind == T_INT64)
+        toInt = 1;
+    if (toInt == 1) {
+        if (from.kind == T_FLOAT32) gen_o(c, "cvttss2si rax, xmm0");
+        else if (from.kind == T_FLOAT64) gen_o(c, "cvttsd2si rax, xmm0");
+        if (to.kind == T_CHAR || to.kind == T_INT8) gen_o(c, "movsx rax, al");
+        else if (to.kind == T_INT16) gen_o(c, "movsx rax, ax");
+        else if (to.kind == T_INT32) gen_o(c, "movsxd rax, eax");
+        return;
+    }
+    if (to.kind == T_FLOAT32) {
+        if (from.kind == T_FLOAT64) gen_o(c, "cvtsd2ss xmm0, xmm0");
+        else if (type_is_integer(from) == 1) gen_o(c, "cvtsi2ss xmm0, rax");
+        return;
+    }
+    if (to.kind == T_FLOAT64) {
+        if (from.kind == T_FLOAT32) gen_o(c, "cvtss2sd xmm0, xmm0");
+        else if (type_is_integer(from) == 1) gen_o(c, "cvtsi2sd xmm0, rax");
+        return;
+    }
+};
+
+function<void> gen_emit_dynamic_unpack(Ctx: c, Type: target) {
+    int expected = type_tag(target);
+    if (target.kind == T_BOOL) {
+        gen_o(c, "mov rdi, rax");
+        gen_o(c, "mov rsi, rdx");
+        gen_runtime_call(c, "paper_dyn_truthy");
+        return;
+    }
+    if (target.kind == T_FLOAT32 || target.kind == T_FLOAT64) {
+        int single = 0;
+        if (target.kind == T_FLOAT32) single = 1;
+        string numeric = gen_label(c, "dinum");
+        string doubleL = gen_label(c, "didbl");
+        string failL = gen_label(c, "difail");
+        string doneL = gen_label(c, "didone");
+        gen_o(c, "cmp eax, 3");
+        gen_o(c, "je " + doubleL);
+        gen_o(c, "cmp eax, 1");
+        gen_o(c, "je " + numeric);
+        gen_o(c, "cmp eax, 2");
+        gen_o(c, "je " + numeric);
+        gen_o(c, "cmp eax, 7");
+        gen_o(c, "je " + numeric);
+        gen_o(c, "jmp " + failL);
+        gen_o(c, failL + ":");
+        gen_o(c, "mov esi, eax");
+        gen_o(c, "mov edi, " + u_itoa(expected));
+        gen_o(c, "call paper_dyn_fail");
+        gen_o(c, "ud2");
+        gen_o(c, doubleL + ":");
+        gen_o(c, "movq xmm0, rdx");
+        if (single == 1) gen_o(c, "cvtsd2ss xmm0, xmm0");
+        gen_o(c, "jmp " + doneL);
+        gen_o(c, numeric + ":");
+        if (single == 1) gen_o(c, "cvtsi2ss xmm0, rdx");
+        else gen_o(c, "cvtsi2sd xmm0, rdx");
+        gen_o(c, doneL + ":");
+        return;
+    }
+    if (type_is_integer(target) == 1) {
+        int isChar = 0;
+        if (target.kind == T_CHAR) isChar = 1;
+        string numeric = gen_label(c, "dint");
+        string doubleL = gen_label(c, "dintdbl");
+        string failL = gen_label(c, "dintfail");
+        string doneL = gen_label(c, "dintdone");
+        gen_o(c, "cmp eax, 3");
+        gen_o(c, "je " + doubleL);
+        gen_o(c, "cmp eax, 1");
+        gen_o(c, "je " + numeric);
+        gen_o(c, "cmp eax, 2");
+        gen_o(c, "je " + numeric);
+        gen_o(c, "cmp eax, 7");
+        gen_o(c, "je " + numeric);
+        gen_o(c, "jmp " + failL);
+        gen_o(c, failL + ":");
+        gen_o(c, "mov esi, eax");
+        gen_o(c, "mov edi, " + u_itoa(expected));
+        gen_o(c, "call paper_dyn_fail");
+        gen_o(c, "ud2");
+        gen_o(c, doubleL + ":");
+        gen_o(c, "movq xmm0, rdx");
+        gen_o(c, "cvttsd2si rax, xmm0");
+        gen_o(c, "jmp " + doneL);
+        gen_o(c, numeric + ":");
+        gen_o(c, "mov rax, rdx");
+        gen_o(c, doneL + ":");
+        if (isChar == 1 || target.kind == T_INT8) gen_o(c, "movsx rax, al");
+        else if (target.kind == T_INT16) gen_o(c, "movsx rax, ax");
+        else if (target.kind == T_INT32) gen_o(c, "movsxd rax, eax");
+        return;
+    }
+    string failL = gen_label(c, "dstrfail");
+    string doneL = gen_label(c, "dstrdone");
+    gen_o(c, "cmp eax, " + u_itoa(expected));
+    gen_o(c, "jne " + failL);
+    gen_o(c, "mov rax, rdx");
+    gen_o(c, "jmp " + doneL);
+    gen_o(c, failL + ":");
+    gen_o(c, "mov esi, eax");
+    gen_o(c, "mov edi, " + u_itoa(expected));
+    gen_o(c, "call paper_dyn_fail");
+    gen_o(c, "ud2");
+    gen_o(c, doneL + ":");
+};
+
+function<string> gen_intern_string(Ctx: c, string: bytesText) {
+    string label = ".Lstr" + u_itoa(c.rodataCounter);
+    c.rodataCounter = c.rodataCounter + 1;
+    c.rodataBuf.append_string(".p2align 3\n" + label + ":\n");
+    bytes data = bytes_from_string(bytesText);
+    int64 index = 0;
+    while (index < data.length()) {
+        if (index % 16 == 0) c.rodataBuf.append_string("    .byte ");
+        c.rodataBuf.append_int(int: (u_byte(data, index)), 10);
+        if (index % 16 == 15 || index + 1 == data.length())
+            c.rodataBuf.append_char('\n');
+        else c.rodataBuf.append_string(", ");
+        index += 1;
+    };
+    c.rodataBuf.append_string("    .byte 0\n");
+    return label;
+};
+
+function<string> gen_intern_wstring(Ctx: c, Vector<int>: codepoints) {
+    string label = ".Lwstr" + u_itoa(c.rodataCounter);
+    c.rodataCounter = c.rodataCounter + 1;
+    c.rodataBuf.append_string(".p2align 4\n" + label + ":\n");
+    int64 index = 0;
+    while (index < codepoints.length()) {
+        if (index % 8 == 0) c.rodataBuf.append_string("    .long ");
+        c.rodataBuf.append_int(codepoints[index], 10);
+        if (index % 8 == 7 || index + 1 == codepoints.length())
+            c.rodataBuf.append_char('\n');
+        else c.rodataBuf.append_string(", ");
+        index += 1;
+    };
+    c.rodataBuf.append_string("    .long 0\n");
+    return label;
+};
+
+function<string> gen_intern_utf16(Ctx: c, Vector<int>: units) {
+    string label = ".Lu16str" + u_itoa(c.rodataCounter);
+    c.rodataCounter = c.rodataCounter + 1;
+    c.rodataBuf.append_string(".p2align 2\n" + label + ":\n");
+    int64 index = 0;
+    while (index < units.length()) {
+        if (index % 12 == 0) c.rodataBuf.append_string("    .short ");
+        c.rodataBuf.append_int(units[index], 10);
+        if (index % 12 == 11 || index + 1 == units.length())
+            c.rodataBuf.append_char('\n');
+        else c.rodataBuf.append_string(", ");
+        index += 1;
+    };
+    c.rodataBuf.append_string("    .short 0\n");
+    return label;
+};
+
+function<void> gen_emit_call(Ctx: c, Node: expr) {
+    Func fn = expr.fn;
+    Vector<ParamLoc> locations = gen_param_locations(fn);
+
+    int argumentWords = 0;
+    int64 index = 0;
+    while (index < expr.kids.length()) {
+        argumentWords += gen_word_count(expr.kids[index].typ);
+        index += 1;
+    };
+    int registerWords = 0;
+    index = 0;
+    while (index < locations.length()) {
+        if (locations[index].inReg == 1)
+            registerWords += gen_word_count(fn.params[index].typ);
+        index += 1;
+    };
+    int stackArgumentWords = argumentWords - registerWords;
+    int pad = 0;
+    if ((c.stackWords + stackArgumentWords) % 2 != 0) pad = 1;
+    if (pad == 1) {
+        gen_o(c, "sub rsp, 8");
+        c.stackWords = c.stackWords + 1;
+    }
+
+    int64 argument = expr.kids.length() - 1;
+    while (argument >= 0) {
+        gen_emit_expr(c, expr.kids[argument]);
+        gen_push_value(c, expr.kids[argument].typ);
+        argument -= 1;
+    };
+
+    index = 0;
+    while (index < locations.length()) {
+        if (locations[index].inReg == 1) {
+            if (fn.params[index].typ.kind == T_DYNAMIC) {
+                gen_pop_scalar(c, gen_reg64(locations[index].reg));
+                gen_pop_scalar(c, gen_reg64(locations[index].reg + 1));
+            } else {
+                gen_pop_scalar(c, gen_reg64(locations[index].reg));
+            }
+        }
+        index += 1;
+    };
+
+    gen_o(c, "call " + fn.asmName);
+
+    int cleanupWords = stackArgumentWords;
+    if (pad == 1) cleanupWords += 1;
+    if (cleanupWords > 0) {
+        gen_o(c, "add rsp, " + u_itoa(cleanupWords * 8));
+        c.stackWords = c.stackWords - cleanupWords;
+    }
+    if (fn.ret.kind == T_FLOAT32 || fn.ret.kind == T_FLOAT64)
+        gen_o(c, "movq xmm0, rax");
+};
+
+function<void> gen_emit_expr(Ctx: c, Node: expr) {
+    if (expr.kind == N_INTLIT) {
+        gen_o(c, "movabs rax, " + gen_hex64(expr.ival));
+        return;
+    }
+    if (expr.kind == N_FLOATLIT) {
+        gen_o(c, "movabs rax, " + gen_hex64(u_f64_bits(expr.fval)));
+        gen_o(c, "movq xmm0, rax");
+        return;
+    }
+    if (expr.kind == N_BOOLLIT) {
+        if (expr.bval == 1) gen_o(c, "mov eax, 1");
+        else gen_o(c, "mov eax, 0");
+        return;
+    }
+    if (expr.kind == N_CHARLIT) {
+        int64 value = u_wrap_int(expr.ival & 255, 8);
+        gen_o(c, "movabs rax, " + gen_hex64(value));
+        return;
+    }
+    if (expr.kind == N_STRINGLIT) {
+        string label = gen_intern_string(c, expr.s);
+        gen_o(c, "lea rax, [rip+" + label + "]");
+        return;
+    }
+    if (expr.kind == N_WSTRINGLIT) {
+        string label = gen_intern_wstring(c, expr.nums);
+        gen_o(c, "lea rax, [rip+" + label + "]");
+        return;
+    }
+    if (expr.kind == N_UTF16LIT) {
+        string label = gen_intern_utf16(c, expr.nums);
+        gen_o(c, "lea rax, [rip+" + label + "]");
+        return;
+    }
+    if (expr.kind == N_VAR) {
+        gen_load(c, expr.var.typ, expr.var.slot);
+        return;
+    }
+    if (expr.kind == N_UNARY) {
+        gen_emit_unary(c, expr);
+        return;
+    }
+    if (expr.kind == N_BINARY) {
+        gen_emit_binary(c, expr);
+        return;
+    }
+    if (expr.kind == N_ASSIGN) {
+        if (expr.a.kind == N_INDEX) {
+            gen_emit_index_store(c, expr.a, expr.b);
+            return;
+        }
+        if (expr.a.kind == N_MEMBER) {
+            gen_emit_expr(c, expr.b);
+            gen_push_value(c, expr.b.typ);
+            gen_emit_expr(c, expr.a.a);
+            if (expr.a.fieldOffset != 0)
+                gen_o(c, "add rax, " + u_itoa(expr.a.fieldOffset));
+            gen_o(c, "mov rcx, rax");
+            if (expr.b.typ.kind == T_DYNAMIC) gen_pop_dynamic(c, "rax", "rdx");
+            else if (expr.b.typ.kind == T_FLOAT32 || expr.b.typ.kind == T_FLOAT64)
+                gen_pop_xmm(c, "xmm0");
+            else gen_pop_scalar(c, "rax");
+            gen_store_through(c, expr.a.typ, "rcx");
+            return;
+        }
+        gen_emit_expr(c, expr.b);
+        gen_store(c, expr.a.typ, expr.a.var.slot);
+        return;
+    }
+    if (expr.kind == N_CALL) {
+        gen_emit_call(c, expr);
+        return;
+    }
+    if (expr.kind == N_CAST) {
+        gen_emit_expr(c, expr.a);
+        gen_emit_cast(c, expr.a.typ, expr.castType);
+        return;
+    }
+    if (expr.kind == N_INDEX) {
+        Type containerType = expr.a.typ;
+        if (containerType.kind == T_BYTES) {
+            gen_emit_expr(c, expr.a);
+            gen_push_value(c, containerType);
+            gen_emit_expr(c, expr.b);
+            gen_o(c, "mov rsi, rax");
+            gen_pop_scalar(c, "rdi");
+            gen_runtime_call(c, "paper_bytes_at");
+            gen_o(c, "movsx rax, byte ptr [rax]");
+            return;
+        }
+        Type vectorType = expr.a.typ;
+        gen_emit_expr(c, expr.a);
+        gen_push_value(c, vectorType);
+        gen_emit_expr(c, expr.b);
+        gen_o(c, "mov rsi, rax");
+        gen_pop_scalar(c, "rdi");
+        gen_runtime_call(c, "paper_vec_at");
+        gen_load_through(c, vectorType.elem, "rax");
+        return;
+    }
+    if (expr.kind == N_VECTORAPPEND) {
+        gen_emit_vector_append(c, expr);
+        return;
+    }
+    if (expr.kind == N_STRUCTINDEXUPDATE) {
+        gen_emit_struct_index_update(c, expr);
+        return;
+    }
+    if (expr.kind == N_VECTORLENGTH) {
+        gen_emit_expr(c, expr.a);
+        gen_o(c, "mov rdi, rax");
+        gen_runtime_call(c, "paper_vec_length");
+        return;
+    }
+    if (expr.kind == N_MEMBER) {
+        gen_emit_expr(c, expr.a);
+        if (expr.fieldOffset != 0)
+            gen_o(c, "add rax, " + u_itoa(expr.fieldOffset));
+        gen_load_through(c, expr.typ, "rax");
+        return;
+    }
+};
+
+function<void> gen_emit_function(Ctx: c, Func: fn) {
+    c.currentFn = fn;
+    c.bodyBuf = bytes_alloc(0);
+    c.nextLocal = 0;
+    c.stackWords = 0;
+    c.epilogueLabel = gen_label(c, "ret");
+
+    int64 index = 0;
+    while (index < fn.params.length()) {
+        fn.params[index].slot = gen_alloc_slot(c, fn.params[index].typ);
+        index += 1;
+    };
+    gen_assign_slots(c, fn.body);
+
+    Vector<ParamLoc> locations = gen_param_locations(fn);
+    index = 0;
+    while (index < fn.params.length()) {
+        Var param = fn.params[index];
+        int slot = param.slot;
+        ParamLoc location = locations[index];
+        if (location.inReg == 1) {
+            if (param.typ.kind == T_DYNAMIC) {
+                gen_o(c, "mov qword ptr " + gen_mem(slot) + ", " +
+                            gen_reg64(location.reg));
+                gen_o(c, "mov qword ptr " + gen_mem(slot + 8) + ", " +
+                            gen_reg64(location.reg + 1));
+            } else {
+                gen_o(c, "mov qword ptr " + gen_mem(slot) + ", " +
+                            gen_reg64(location.reg));
+            }
+        } else {
+            int offset = 16 + location.stackOffset;
+            if (param.typ.kind == T_DYNAMIC) {
+                gen_o(c, "mov rax, qword ptr [rbp+" + u_itoa(offset) + "]");
+                gen_o(c, "mov qword ptr " + gen_mem(slot) + ", rax");
+                gen_o(c, "mov rax, qword ptr [rbp+" + u_itoa(offset + 8) + "]");
+                gen_o(c, "mov qword ptr " + gen_mem(slot + 8) + ", rax");
+            } else {
+                gen_o(c, "mov rax, qword ptr [rbp+" + u_itoa(offset) + "]");
+                gen_o(c, "mov qword ptr " + gen_mem(slot) + ", rax");
+            }
+        }
+        index += 1;
+    };
+
+    index = 0;
+    while (index < fn.body.kids.length()) {
+        gen_emit_stmt(c, fn.body.kids[index]);
+        index += 1;
+    };
+
+    if (fn.ret.kind != T_VOID) {
+        gen_o(c, "call paper_missing_return");
+        gen_o(c, "ud2");
+    }
+    gen_o(c, c.epilogueLabel + ":");
+    gen_o(c, "mov rsp, rbp");
+    gen_o(c, "pop rbp");
+    gen_o(c, "ret");
+
+    int frame = gen_align16(c.nextLocal);
+    gen_text(c, ".p2align 4\n");
+    if (c.exportFunctions == 1) gen_text(c, ".globl " + fn.asmName + "\n");
+    gen_text(c, fn.asmName + ":\n");
+    gen_text(c, "    push rbp\n");
+    gen_text(c, "    mov rbp, rsp\n");
+    if (frame > 0) gen_text(c, "    sub rsp, " + u_itoa(frame) + "\n");
+    gen_text(c, c.bodyBuf.to_string());
+
+    c.currentFn = sema_make_builtin("", type_void(), "");
+    c.nextLocal = 0;
+    c.stackWords = 0;
+};
+
+function<void> gen_emit_main_wrapper(Ctx: c, Func: mainFn) {
+    int vectorArgv = 0;
+    if (mainFn.params.length() == 2 && mainFn.params[1].typ.kind == T_VECTOR)
+        vectorArgv = 1;
+    int hasArgc = 0;
+    if (mainFn.params.length() > 0) hasArgc = 1;
+    int voidReturn = 0;
+    if (mainFn.ret.kind == T_VOID) voidReturn = 1;
+
+    gen_text(c, ".p2align 4\n");
+    gen_text(c, ".globl main\n");
+    gen_text(c, "main:\n");
+    gen_text(c, "    push rbp\n");
+    gen_text(c, "    mov rbp, rsp\n");
+
+    if (vectorArgv == 1) {
+        gen_text(c, "    push r12\n");
+        gen_text(c, "    sub rsp, 8\n");
+        gen_text(c, "    mov r12d, edi\n");
+        gen_text(c, "    mov edi, r12d\n");
+        gen_text(c, "    call paper_args_create\n");
+        gen_text(c, "    mov rsi, rax\n");
+        gen_text(c, "    mov rdi, r12\n");
+        gen_text(c, "    call paper_main\n");
+        if (voidReturn == 1) gen_text(c, "    xor eax, eax\n");
+        gen_text(c, "    add rsp, 8\n");
+        gen_text(c, "    pop r12\n");
+    } else {
+        if (hasArgc == 1) gen_text(c, "    mov edi, edi\n");
+        gen_text(c, "    call paper_main\n");
+        if (voidReturn == 1) gen_text(c, "    xor eax, eax\n");
+    }
+
+    gen_text(c, "    pop rbp\n");
+    gen_text(c, "    ret\n");
+};
+
+function<void> gen_emit_stmt(Ctx: c, Node: stmt) {
+    if (stmt.kind == N_VARDECL) {
+        if (stmt.declType.kind == T_BYTES && (stmt.flags & F_HAS_INIT) == 0) {
+            gen_o(c, "xor edi, edi");
+            gen_runtime_call(c, "paper_bytes_alloc");
+            gen_store(c, stmt.declType, stmt.var.slot);
+        } else if (stmt.declType.kind == T_VECTOR && (stmt.flags & F_HAS_INIT) == 0) {
+            gen_o(c, "mov edi, " + u_itoa(type_size(stmt.declType.elem)));
+            gen_runtime_call(c, "paper_vec_create");
+            gen_store(c, stmt.declType, stmt.var.slot);
+        } else if (stmt.declType.kind == T_STRUCT && (stmt.flags & F_HAS_INIT) == 0) {
+            gen_o(c, "mov edi, " + u_itoa(stmt.declType.size));
+            gen_runtime_call(c, "paper_alloc");
+            gen_store(c, stmt.declType, stmt.var.slot);
+            gen_emit_field_defaults(c, stmt.declType, stmt.var.slot);
+        } else if ((stmt.flags & F_HAS_INIT) != 0) {
+            gen_emit_expr(c, stmt.a);
+            gen_store(c, stmt.declType, stmt.var.slot);
+        } else {
+            gen_zero(c, stmt.declType, stmt.var.slot);
+        }
+        return;
+    }
+    if (stmt.kind == N_EXPRSTMT) {
+        gen_emit_expr(c, stmt.a);
+        return;
+    }
+    if (stmt.kind == N_IF) {
+        string elseLabel = gen_label(c, "else");
+        string endLabel = gen_label(c, "endif");
+        gen_emit_expr(c, stmt.a);
+        gen_o(c, "test al, al");
+        if ((stmt.flags & F_HAS_ELSE) != 0) {
+            gen_o(c, "jz " + elseLabel);
+            gen_emit_stmt(c, stmt.b);
+            gen_o(c, "jmp " + endLabel);
+            gen_o(c, elseLabel + ":");
+            gen_emit_stmt(c, stmt.c);
+            gen_o(c, endLabel + ":");
+        } else {
+            gen_o(c, "jz " + endLabel);
+            gen_emit_stmt(c, stmt.b);
+            gen_o(c, endLabel + ":");
+        }
+        return;
+    }
+    if (stmt.kind == N_WHILE) {
+        string condLabel = gen_label(c, "while");
+        string endLabel = gen_label(c, "endwhile");
+        c.continueLabels.append(condLabel);
+        c.breakLabels.append(endLabel);
+        gen_o(c, condLabel + ":");
+        gen_emit_expr(c, stmt.a);
+        gen_o(c, "test al, al");
+        gen_o(c, "jz " + endLabel);
+        gen_emit_stmt(c, stmt.b);
+        gen_o(c, "jmp " + condLabel);
+        gen_o(c, endLabel + ":");
+        c.continueLabels = gen_drop_last_string(c.continueLabels);
+        c.breakLabels = gen_drop_last_string(c.breakLabels);
+        return;
+    }
+    if (stmt.kind == N_RETURN) {
+        if ((stmt.flags & F_HAS_VALUE) != 0) {
+            gen_emit_expr(c, stmt.a);
+            if (c.currentFn.ret.kind == T_FLOAT32 || c.currentFn.ret.kind == T_FLOAT64)
+                gen_o(c, "movq rax, xmm0");
+        }
+        gen_o(c, "jmp " + c.epilogueLabel);
+        return;
+    }
+    if (stmt.kind == N_BREAK) {
+        gen_o(c, "jmp " + c.breakLabels[c.breakLabels.length() - 1]);
+        return;
+    }
+    if (stmt.kind == N_CONTINUE) {
+        gen_o(c, "jmp " + c.continueLabels[c.continueLabels.length() - 1]);
+        return;
+    }
+    if (stmt.kind == N_BLOCK) {
+        int64 index = 0;
+        while (index < stmt.kids.length()) {
+            gen_emit_stmt(c, stmt.kids[index]);
+            index += 1;
+        };
+        return;
+    }
+    if (stmt.kind == N_INLINEASM) {
+        gen_emit_inline_asm(c, stmt.s);
+        return;
+    }
+};
+
+function<string> gen_generate(Ctx: c) {
+    c.textBuf = bytes_alloc(0);
+    c.rodataBuf = bytes_alloc(0);
+    c.labelCounter = 0;
+    c.rodataCounter = 0;
+    c.codegenStructs = c.program.structs;
+
+    Func mainFn;
+    int haveMain = 0;
+    int64 index = 0;
+    while (index < c.program.functions.length()) {
+        Func fn = c.program.functions[index];
+        if (fn.mode != FN_BUILTIN) {
+            if (fn.name == "main" && fn.isC == 0) {
+                mainFn = fn;
+                haveMain = 1;
+            }
+            if (fn.isC == 0) gen_emit_function(c, fn);
+        }
+        index += 1;
+    };
+    if (haveMain == 1) gen_emit_main_wrapper(c, mainFn);
+
+    bytes out = bytes_alloc(0);
+    out.append_string(".intel_syntax noprefix\n.text\n");
+    out.append_string(c.textBuf.to_string());
+    if (c.rodataBuf.length() > 0) {
+        out.append_string(".section .rodata\n");
+        out.append_string(c.rodataBuf.to_string());
+    }
+    out.append_string(".section .note.GNU-stack,\"\",@progbits\n");
+    return out.to_string();
+};

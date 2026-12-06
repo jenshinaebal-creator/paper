@@ -5,10 +5,11 @@ description: Write, edit and debug Paper (.paper) programs — the statically ty
 
 # Paper
 
-Paper is a small statically typed, compiled language (C++17 compiler, x86-64
-Linux target). It lexes, parses, type-checks and emits GNU `as` Intel-syntax
-assembly, then links with a runtime object; there is no interpreter and no
-bytecode.
+Paper is a small statically typed, compiled language (x86-64 Linux target). The
+2.0.0 compiler is written in Paper and lives in `compiler/`; the frozen C++17
+compiler in `src/` is stage0 and the oracle (`./paper` after `make`). Both lex,
+parse, type-check and emit GNU `as` Intel-syntax assembly, then link with a
+runtime object; there is no interpreter and no bytecode.
 
 Syntax is C-like but deliberately narrower: **no `for`, no `++`/`--`, no
 ternary, no `do`/`switch`, no arrays, no global variables, no top-level
@@ -54,7 +55,8 @@ Rules for the edit:
 ## Workflow
 
 ```sh
-make                                   # build ./paper (compiler)
+make                                   # build ./paper (stage0 compiler)
+make compiler                          # build compiler/.build/paperc (2.0.0)
 ./paper check prog.paper               # lex + parse + type-check — run this first
 ./paper run prog.paper -- arg1 arg2    # compile to a temp exe and run it
 ./paper build prog.paper -o prog && ./prog
@@ -63,6 +65,8 @@ make                                   # build ./paper (compiler)
 PAPER_LIBDIR=/tmp/paper-libs ./paper run app.paper
 make runtime                           # optional Paper-hosted runtime object
 ./paper run app.paper --runtime runtime/paper_runtime.o
+PAPER_BIN=compiler/.build/paperc ./tests/run.sh
+./tests/differential.sh ./paper compiler/.build/paperc
 make test                              # end-to-end suite
 ./install.sh                           # compiler + bundled libraries
 ```
@@ -74,7 +78,9 @@ validate C signatures.
 
 Target and toolchain: Linux x86-64, `g++` + GNU `as` on `PATH` at compile time,
 libc/libstdc++ for generated executables. `PAPER_CXX` overrides the C++ driver;
-`PAPER_LIBDIR`/`PAPER_LIBPATH` control library storage and search.
+`PAPER_LIBDIR`/`PAPER_LIBPATH` control library storage and search. The 2.0.0
+compiler is built by `compiler/build.sh` with `PAPER`/`BUILD_DIR`/`OUT`; stage0
+is required, and `compiler/README.md` records the stage1→stage3 bootstrap.
 
 ## Minimal valid program
 

@@ -1,0 +1,407 @@
+// Paper 2.0.0 compiler — shared types and constants.
+//
+// The compiler is written in the language it compiles. Everything here is a
+// heap handle (struct/class values are handles in Paper), so the AST can be
+// recursive without pointers. Optional children/fields are left at their
+// zero-initialised handle value and are only touched when the accompanying
+// flag says they exist.
+
+<IMPORT>MainLib<IMPORT>
+<IMPORT>StdFileIO<IMPORT>
+<IMPORT>Sys<IMPORT>
+<IMPORT>Vector<IMPORT>
+<IMPORT>assembly<IMPORT>
+
+// Token kinds. The numbers are internal; only the C++-visible behaviour matters.
+const int K_EOF = 0;
+const int K_IDENT = 1;
+const int K_INT = 2;
+const int K_FLOAT = 3;
+const int K_STRING = 4;
+const int K_WSTRING = 5;
+const int K_UTF16 = 6;
+const int K_CHAR = 7;
+const int K_IMPORTTAG = 8;
+const int K_INLINEASM = 9;
+const int K_CIMPORT = 10;
+const int K_CLIB = 11;
+const int K_CBODY = 12;
+const int K_LPAREN = 13;
+const int K_RPAREN = 14;
+const int K_LBRACE = 15;
+const int K_RBRACE = 16;
+const int K_LBRACKET = 17;
+const int K_RBRACKET = 18;
+const int K_COMMA = 19;
+const int K_COLON = 20;
+const int K_SEMI = 21;
+const int K_STAR = 22;
+const int K_DOT = 23;
+const int K_PLUS = 24;
+const int K_MINUS = 25;
+const int K_SLASH = 26;
+const int K_PERCENT = 27;
+const int K_BANG = 28;
+const int K_TILDE = 29;
+const int K_AMP = 30;
+const int K_PIPE = 31;
+const int K_CARET = 32;
+const int K_SHL = 33;
+const int K_SHR = 34;
+const int K_ASSIGN = 35;
+const int K_PLUSEQ = 36;
+const int K_MINUSEQ = 37;
+const int K_STAREQ = 38;
+const int K_SLASHEQ = 39;
+const int K_PERCENTEQ = 40;
+const int K_EQEQ = 41;
+const int K_NOTEQ = 42;
+const int K_LT = 43;
+const int K_GT = 44;
+const int K_LE = 45;
+const int K_GE = 46;
+const int K_ANDAND = 47;
+const int K_OROR = 48;
+
+// Type kinds (mirror src/types.h).
+const int T_VOID = 0;
+const int T_BOOL = 1;
+const int T_INT8 = 2;
+const int T_INT16 = 3;
+const int T_INT32 = 4;
+const int T_INT64 = 5;
+const int T_FLOAT32 = 6;
+const int T_FLOAT64 = 7;
+const int T_STRING = 8;
+const int T_WSTRING = 9;
+const int T_UTF16 = 10;
+const int T_CHAR = 11;
+const int T_DYNAMIC = 12;
+const int T_POINTER = 13;
+const int T_FILE = 14;
+const int T_BYTES = 15;
+const int T_VECTOR = 16;
+const int T_STRUCT = 17;
+
+// Expression node kinds.
+const int N_INTLIT = 1;
+const int N_FLOATLIT = 2;
+const int N_BOOLLIT = 3;
+const int N_CHARLIT = 4;
+const int N_STRINGLIT = 5;
+const int N_WSTRINGLIT = 6;
+const int N_UTF16LIT = 7;
+const int N_VAR = 8;
+const int N_UNARY = 9;
+const int N_BINARY = 10;
+const int N_ASSIGN = 11;
+const int N_CALL = 12;
+const int N_CAST = 13;
+const int N_INDEX = 14;
+const int N_VECTORAPPEND = 15;
+const int N_VECTORLENGTH = 16;
+const int N_MEMBER = 17;
+const int N_STRUCTINDEXUPDATE = 18;
+
+// Statement / declaration node kinds.
+const int N_VARDECL = 20;
+const int N_EXPRSTMT = 21;
+const int N_IF = 22;
+const int N_WHILE = 23;
+const int N_RETURN = 24;
+const int N_BREAK = 25;
+const int N_CONTINUE = 26;
+const int N_BLOCK = 27;
+const int N_INLINEASM = 28;
+const int N_IMPORT = 29;
+const int N_CIMPORT = 30;
+const int N_CLIB = 31;
+const int N_CONST = 32;
+
+// Node flags.
+const int F_NONE = 0;
+const int F_PRERESOLVED = 1;
+const int F_HAS_VALUE = 2;
+const int F_HAS_INIT = 4;
+const int F_HAS_ELSE = 8;
+const int F_CREATES_SCOPE = 16;
+const int F_HAS_RECV = 32;
+
+// Constant value kinds.
+const int C_INT = 1;
+const int C_DOUBLE = 2;
+const int C_BOOL = 3;
+const int C_STRING = 4;
+
+// Function record modes.
+const int FN_USER = 0;
+const int FN_BUILTIN = 1;
+const int FN_C = 2;
+
+struct Type {
+    int kind;
+    Type pointee;
+    Type elem;
+    string name = "";
+    int size;
+    int isClass;
+}
+
+struct Token {
+    int kind;
+    string text = "";
+    int line;
+    int col;
+    int64 ival;
+    double fval;
+    Vector<int> wval;
+    Vector<int> u16val;
+}
+
+struct Var {
+    string name = "";
+    Type typ;
+    int slot;
+}
+
+struct Func {
+    string name = "";
+    string asmName = "";
+    Type ret;
+    Vector<Var> params;
+    Node body;
+    int line;
+    int col;
+    int mode;
+    int isC;
+    int hasCBody;
+    string cBody = "";
+    string owner = "";
+    int isMethod;
+    int isPrivate;
+}
+
+struct Field {
+    string name = "";
+    Type typ;
+    int offset;
+    Node init;
+    int isPrivate;
+    int line;
+    int col;
+}
+
+struct StructDef {
+    string name = "";
+    int isClass;
+    int isImported;
+    Vector<Field> fields;
+    Vector<Func> methods;
+    int size;
+    int line;
+    int col;
+}
+
+// One generic AST node covers expressions, statements and top-level records.
+// Unused fields stay zero/empty; the `kind` selects the interpretation.
+struct Node {
+    int kind;
+    int line;
+    int col;
+    string s = "";
+    string s2 = "";
+    int64 ival;
+    double fval;
+    int bval;
+    int flags;
+    int fieldOffset;
+    Type typ;
+    Type castType;
+    Type declType;
+    Type elemType;
+    Node a;
+    Node b;
+    Node c;
+    Node recv;
+    Vector<Node> kids;
+    Vector<int> nums;
+    Func fn;
+    Func auxFn;
+    Var var;
+}
+
+struct Program {
+    Vector<Node> imports;
+    Vector<Node> cImports;
+    Vector<Node> cLibs;
+    Vector<Node> consts;
+    Vector<StructDef> structs;
+    Vector<Func> functions;
+}
+
+struct Scope {
+    Vector<Var> vars;
+}
+
+struct LayoutState {
+    string name = "";
+    int state;
+}
+
+struct ConstInfo {
+    string name = "";
+    Type typ;
+    int ckind;
+    int64 i;
+    double d;
+    string s = "";
+}
+
+struct LibFunc {
+    string name = "";
+    string retName = "";
+    Vector<string> paramTypes;
+}
+
+struct LibField {
+    string name = "";
+    string typeName = "";
+    int offset;
+    int isPrivate;
+}
+
+struct LibStruct {
+    string name = "";
+    int isClass;
+    int size;
+    Vector<LibField> fields;
+}
+
+struct LibMethod {
+    string owner = "";
+    string name = "";
+    string retName = "";
+    Vector<string> paramTypes;
+}
+
+struct LibConst {
+    string name = "";
+    string typeName = "";
+    string valueText = "";
+}
+
+struct LibraryInfo {
+    string name = "";
+    string objectPath = "";
+    Vector<string> importNames;
+    Vector<string> cLibNames;
+    Vector<LibFunc> funcs;
+    Vector<LibStruct> structs;
+    Vector<LibMethod> methods;
+    Vector<LibConst> consts;
+}
+
+struct ParamLoc {
+    int inReg;
+    int reg;
+    int stackOffset;
+}
+
+struct LinkFlagSet {
+    Vector<string> flags;
+}
+
+struct CmdResult {
+    int status;
+    string text = "";
+}
+
+struct DecResult {
+    int ok;
+    int64 value;
+}
+
+struct ElfSection {
+    int64 nameOffset;
+    int64 offset;
+    int64 size;
+}
+
+// Compiler-wide state. One object is created in main() and threaded through
+// every phase; Paper has no global variables.
+struct Ctx {
+    string fileName = "";
+    Program program;
+    int libraryMode;
+    int runtimeSymbols;
+    string cPrefix = "";
+
+    // Lexer.
+    bytes source;
+    int64 srcLen;
+    int64 srcPos;
+    int lexLine;
+    int lexCol;
+    int pendingCFunction;
+    Vector<Token> tokens;
+
+    // Parser.
+    int tokPos;
+    int pendingTypeCloses;
+    Vector<string> structNames;
+
+    // Types.
+    Vector<Type> structTypes;
+
+    // Import state.
+    int hasMainLib;
+    int hasStdFile;
+    int hasRnd;
+    int hasVector;
+    int hasAssembly;
+    int hasSys;
+
+    // Sema.
+    Vector<Scope> scopes;
+    int scopeCount;
+    Vector<Func> functionTable;
+    Vector<StructDef> structTable;
+    Vector<LayoutState> layoutStates;
+    Vector<ConstInfo> constants;
+    Func currentFn;
+    int hasCurrentFunction;
+    int loopDepth;
+    Vector<LibraryInfo> libraries;
+    Vector<string> linkObjectsVec;
+    Vector<string> loadingLibs;
+    Vector<string> linkedLibs;
+    Vector<string> searchDirVec;
+
+    // Code generation.
+    bytes textBuf;
+    bytes rodataBuf;
+    int labelCounter;
+    int rodataCounter;
+    bytes bodyBuf;
+    int nextLocal;
+    int stackWords;
+    string epilogueLabel = "";
+    Vector<string> breakLabels;
+    Vector<string> continueLabels;
+    Vector<string> defaultStack;
+    int exportFunctions;
+    Vector<StructDef> codegenStructs;
+
+    // Driver.
+    string inputPath = "";
+    string outputPath = "";
+    int keepTemp;
+    string runtimeObject = "";
+    Vector<string> extraArgs;
+    Vector<string> cIncludeDirs;
+    Vector<string> cCompileFlags;
+    Vector<string> cLinkFlags;
+
+    // Internal debugging switch: lex, parse, sema or empty (full pipeline).
+    string debugStage = "";
+}

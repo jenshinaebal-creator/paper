@@ -1,0 +1,866 @@
+// Paper 2.0.0 compiler — recursive-descent parser producing the generic AST.
+
+function<Token> tok_peek(Ctx: c, int64: offset) {
+    int64 index = c.tokPos + offset;
+    int64 size = c.tokens.length();
+    if (index >= size) return c.tokens[size - 1];
+    return c.tokens[index];
+};
+
+function<Token> tok_advance(Ctx: c) {
+    Token token = tok_peek(c, 0);
+    if (c.tokPos + 1 < c.tokens.length()) c.tokPos = c.tokPos + 1;
+    return token;
+};
+
+function<int> tok_check(Ctx: c, int: kind) {
+    return tok_peek(c, 0).kind == kind;
+};
+
+function<int> tok_check_word(Ctx: c, string: word) {
+    Token token = tok_peek(c, 0);
+    if (token.kind != K_IDENT) return 0;
+    return token.text == word;
+};
+
+function<int> tok_match(Ctx: c, int: kind) {
+    if (tok_check(c, kind) == 0) return 0;
+    tok_advance(c);
+    return 1;
+};
+
+function<string> tok_description(Token: token) {
+    if (token.kind == K_EOF) return "end of file";
+    return "'" + token.text + "'";
+};
+
+function<void> parse_error(Ctx: c, Token: token, string: message) {
+    u_file_error(c.fileName, token.line, token.col, message);
+};
+
+function<Token> tok_expect(Ctx: c, int: kind, string: what) {
+    if (tok_check(c, kind) == 0) {
+        Token token = tok_peek(c, 0);
+        parse_error(c, token, "expected " + what + ", got " + tok_description(token));
+    }
+    return tok_advance(c);
+};
+
+function<void> expect_statement_end(Ctx: c, string: what) {
+    if (tok_match(c, K_SEMI) == 1) return;
+    if (tok_check(c, K_RBRACE) == 1 || tok_check(c, K_EOF) == 1) return;
+    if (c.tokPos > 0 && c.tokens[c.tokPos - 1].line < tok_peek(c, 0).line) return;
+    Token token = tok_peek(c, 0);
+    parse_error(c, token,
+                "expected ';' after " + what + ", got " + tok_description(token));
+};
+
+function<bool> parse_is_type_word(string: word) {
+    if (word == "void") return true;
+    if (word == "bool") return true;
+    if (word == "int") return true;
+    if (word == "int8") return true;
+    if (word == "int16") return true;
+    if (word == "int32") return true;
+    if (word == "int64") return true;
+    if (word == "float") return true;
+    if (word == "double") return true;
+    if (word == "string") return true;
+    if (word == "wstring") return true;
+    if (word == "strutf16") return true;
+    if (word == "char") return true;
+    if (word == "dynamic") return true;
+    if (word == "file") return true;
+    if (word == "bytes") return true;
+    if (word == "Vector") return true;
+    return false;
+};
+
+function<bool> parse_has_struct_name(Ctx: c, string: word) {
+    int64 index = 0;
+    while (index < c.structNames.length()) {
+        if (c.structNames[index] == word) return true;
+        index += 1;
+    };
+    return false;
+};
+
+function<bool> parse_is_type_name(Ctx: c, string: word) {
+    if (parse_is_type_word(word) == 1) return true;
+    return parse_has_struct_name(c, word);
+};
+
+function<Type> parse_type_from_word(Ctx: c, string: word) {
+    if (word == "void") return type_void();
+    if (word == "bool") return type_bool();
+    if (word == "int" || word == "int64") return type_int64();
+    if (word == "int8") return type_int8();
+    if (word == "int16") return type_int16();
+    if (word == "int32") return type_int32();
+    if (word == "float") return type_float32();
+    if (word == "double") return type_float64();
+    if (word == "string") return type_string();
+    if (word == "wstring") return type_wstring();
+    if (word == "strutf16") return type_utf16();
+    if (word == "char") return type_char();
+    if (word == "dynamic") return type_dynamic();
+    if (word == "file") return type_file();
+    if (word == "bytes") return type_bytes();
+    return type_struct(c, word);
+};
+
+function<void> expect_type_close(Ctx: c) {
+    if (c.pendingTypeCloses > 0) {
+        c.pendingTypeCloses = c.pendingTypeCloses - 1;
+        return;
+    }
+    if (tok_check(c, K_SHR) == 1) {
+        c.tokens[c.tokPos].kind = K_GT;
+        c.tokens[c.tokPos].text = ">";
+        c.pendingTypeCloses = 1;
+        tok_advance(c);
+        return;
+    }
+    tok_expect(c, K_GT, "'>' after Vector element type");
+};
+
+function<Type> parse_type(Ctx: c) {
+    Token word = tok_expect(c, K_IDENT, "a type name");
+    Type result;
+    if (word.text == "Vector") {
+        tok_expect(c, K_LT, "'<' after 'Vector'");
+        Type element = parse_type(c);
+        if (element.kind == T_VOID)
+            parse_error(c, word, "'Vector' element type cannot be void");
+        expect_type_close(c);
+        result = type_vector_of(element);
+    } else {
+        result = parse_type_from_word(c, word.text);
+    }
+    while (tok_match(c, K_STAR) == 1) result = type_pointer_to(result);
+    return result;
+};
+
+function<bool> parse_looks_like_cast(Ctx: c) {
+    Token token = tok_peek(c, 0);
+    if (token.kind != K_IDENT) return false;
+    if (parse_is_type_name(c, token.text) == 0) return false;
+    int64 saved = c.tokPos;
+    parse_type(c);
+    int isCast = tok_check(c, K_COLON);
+    c.tokPos = saved;
+    return isCast == 1;
+};
+
+function<void> parse_import(Ctx: c) {
+    tok_expect(c, K_IMPORTTAG, "'<IMPORT>'");
+    Token name = tok_expect(c, K_IDENT, "a library name");
+    tok_expect(c, K_IMPORTTAG, "'<IMPORT>'");
+    Node decl;
+    decl.kind = N_IMPORT;
+    decl.s = name.text;
+    decl.line = name.line;
+    decl.col = name.col;
+    c.program.imports.append(decl);
+};
+
+function<void> parse_c_import(Ctx: c) {
+    Token header = tok_advance(c);
+    Node decl;
+    decl.kind = N_CIMPORT;
+    decl.s = header.text;
+    decl.line = header.line;
+    decl.col = header.col;
+    c.program.cImports.append(decl);
+};
+
+function<void> parse_c_lib(Ctx: c) {
+    Token name = tok_advance(c);
+    Node decl;
+    decl.kind = N_CLIB;
+    decl.s = name.text;
+    decl.line = name.line;
+    decl.col = name.col;
+    c.program.cLibs.append(decl);
+};
+
+function<Node> parse_const(Ctx: c) {
+    Token start = tok_advance(c);
+    Node decl;
+    decl.kind = N_CONST;
+    decl.line = start.line;
+    decl.col = start.col;
+    decl.declType = parse_type(c);
+    Token name = tok_expect(c, K_IDENT, "a constant name");
+    decl.s = name.text;
+    tok_expect(c, K_ASSIGN, "'=' after the constant name");
+    decl.a = parse_expression(c);
+    expect_statement_end(c, "constant declaration");
+    return decl;
+};
+
+function<void> parse_parameter_list(Ctx: c, Func: fn, string: what) {
+    if (tok_check(c, K_RPAREN) == 1) return;
+    while (true) {
+        Type typ = parse_type(c);
+        tok_expect(c, K_COLON, "':' after " + what + " type");
+        Token name = tok_expect(c, K_IDENT, "a " + what + " name");
+        Var param;
+        param.name = name.text;
+        param.typ = typ;
+        fn.params.append(param);
+        if (tok_match(c, K_COMMA) == 0) break;
+    };
+};
+
+function<Func> parse_function(Ctx: c) {
+    Token start = tok_expect(c, K_IDENT, "'function'");
+    tok_expect(c, K_LT, "'<' after 'function'");
+    Type ret = parse_type(c);
+    expect_type_close(c);
+    Token name = tok_expect(c, K_IDENT, "a function name");
+    tok_expect(c, K_LPAREN, "'(' after function name");
+    Func fn;
+    fn.name = name.text;
+    fn.ret = ret;
+    fn.line = start.line;
+    fn.col = start.col;
+    parse_parameter_list(c, fn, "parameter");
+    tok_expect(c, K_RPAREN, "')' after parameter list");
+    fn.body = parse_block(c);
+    tok_match(c, K_SEMI);
+    return fn;
+};
+
+function<Func> parse_c_function(Ctx: c) {
+    Token start = tok_advance(c);
+    tok_expect(c, K_LT, "'<' after '__C__function'");
+    Type ret = parse_type(c);
+    expect_type_close(c);
+    Token name = tok_expect(c, K_IDENT, "a C function name");
+    tok_expect(c, K_LPAREN, "'(' after C function name");
+    Func fn;
+    fn.name = name.text;
+    fn.ret = ret;
+    fn.line = start.line;
+    fn.col = start.col;
+    fn.isC = 1;
+    fn.mode = FN_C;
+    parse_parameter_list(c, fn, "C parameter");
+    tok_expect(c, K_RPAREN, "')' after C parameter list");
+    if (tok_check(c, K_CBODY) == 1) {
+        Token body = tok_advance(c);
+        fn.hasCBody = 1;
+        fn.cBody = body.text;
+        tok_match(c, K_SEMI);
+    } else {
+        tok_expect(c, K_SEMI, "';' after C function declaration");
+    }
+    return fn;
+};
+
+function<void> parse_struct(Ctx: c, int: isClass) {
+    Token start = tok_advance(c);
+    Token name = tok_expect(c, K_IDENT, "a struct or class name");
+    if (parse_is_type_word(name.text) == 1)
+        parse_error(c, name, "'" + name.text + "' is a builtin type name");
+    tok_match(c, K_ASSIGN);
+    tok_expect(c, K_LBRACE, "'{' after the struct or class name");
+
+    StructDef info;
+    info.name = name.text;
+    info.isClass = isClass;
+    info.line = start.line;
+    info.col = start.col;
+
+    int isPrivate = isClass;
+    while (tok_check(c, K_RBRACE) == 0) {
+        if (tok_check(c, K_EOF) == 1)
+            parse_error(c, tok_peek(c, 0), "unterminated struct; expected '}'");
+        if (tok_match(c, K_SEMI) == 1) continue;
+        if (tok_check_word(c, "public") == 1) {
+            tok_advance(c);
+            isPrivate = 0;
+            tok_match(c, K_COLON);
+            continue;
+        }
+        if (tok_check_word(c, "private") == 1) {
+            tok_advance(c);
+            isPrivate = 1;
+            tok_match(c, K_COLON);
+            continue;
+        }
+        if (tok_check_word(c, "function") == 1) {
+            Func fn = parse_function(c);
+            fn.owner = info.name;
+            fn.isMethod = 1;
+            fn.isPrivate = isPrivate;
+            c.program.functions.append(fn);
+            continue;
+        }
+        Field field;
+        field.typ = parse_type(c);
+        Token fname = tok_expect(c, K_IDENT, "a field name");
+        field.name = fname.text;
+        field.isPrivate = isPrivate;
+        field.line = fname.line;
+        field.col = fname.col;
+        if (tok_match(c, K_ASSIGN) == 1) field.init = parse_expression(c);
+        expect_statement_end(c, "field declaration");
+        int64 index = 0;
+        while (index < info.fields.length()) {
+            if (info.fields[index].name == field.name)
+                parse_error(c, fname, "duplicate field '" + field.name + "'");
+            index += 1;
+        };
+        info.fields.append(field);
+    };
+    tok_expect(c, K_RBRACE, "'}' after struct body");
+    tok_match(c, K_SEMI);
+
+    int64 index = 0;
+    while (index < c.program.structs.length()) {
+        if (c.program.structs[index].name == info.name)
+            parse_error(c, name, "duplicate struct '" + info.name + "'");
+        index += 1;
+    };
+    c.program.structs.append(info);
+    if (parse_has_struct_name(c, info.name) == 0) c.structNames.append(info.name);
+};
+
+function<void> parse_scan_type_names(Ctx: c) {
+    int64 index = 0;
+    int64 size = c.tokens.length();
+    while (index + 1 < size) {
+        Token token = c.tokens[index];
+        if (token.kind == K_IDENT && (token.text == "struct" || token.text == "class")) {
+            Token next = c.tokens[index + 1];
+            if (next.kind == K_IDENT && parse_has_struct_name(c, next.text) == 0)
+                c.structNames.append(next.text);
+        }
+        index += 1;
+    };
+};
+
+function<Node> parse_block(Ctx: c) {
+    Token open = tok_expect(c, K_LBRACE, "'{'");
+    Node block;
+    block.kind = N_BLOCK;
+    block.line = open.line;
+    block.col = open.col;
+    block.flags = F_CREATES_SCOPE;
+    while (tok_check(c, K_RBRACE) == 0) {
+        if (tok_check(c, K_EOF) == 1)
+            parse_error(c, tok_peek(c, 0), "unterminated block; expected '}'");
+        if (tok_match(c, K_SEMI) == 1) continue;
+        c.pendingTypeCloses = 0;
+        block.kids.append(parse_statement(c));
+    };
+    tok_expect(c, K_RBRACE, "'}'");
+    return block;
+};
+
+function<Node> parse_var_decl(Ctx: c) {
+    Token start = tok_peek(c, 0);
+    Node decl;
+    decl.kind = N_VARDECL;
+    decl.line = start.line;
+    decl.col = start.col;
+    decl.declType = parse_type(c);
+    tok_match(c, K_COLON);
+    Token name = tok_expect(c, K_IDENT, "a variable name");
+    decl.s = name.text;
+    if (tok_match(c, K_ASSIGN) == 1) {
+        decl.a = parse_expression(c);
+        decl.flags = F_HAS_INIT;
+    }
+    expect_statement_end(c, "variable declaration");
+    return decl;
+};
+
+function<Node> parse_if(Ctx: c) {
+    Token start = tok_advance(c);
+    tok_expect(c, K_LPAREN, "'(' after 'if'");
+    Node node;
+    node.kind = N_IF;
+    node.line = start.line;
+    node.col = start.col;
+    node.a = parse_expression(c);
+    tok_expect(c, K_RPAREN, "')' after if condition");
+    node.b = parse_statement(c);
+    if (tok_check_word(c, "else") == 1) {
+        tok_advance(c);
+        node.c = parse_statement(c);
+        node.flags = F_HAS_ELSE;
+    }
+    return node;
+};
+
+function<Node> parse_while(Ctx: c) {
+    Token start = tok_advance(c);
+    tok_expect(c, K_LPAREN, "'(' after 'while'");
+    Node node;
+    node.kind = N_WHILE;
+    node.line = start.line;
+    node.col = start.col;
+    node.a = parse_expression(c);
+    tok_expect(c, K_RPAREN, "')' after while condition");
+    node.b = parse_statement(c);
+    return node;
+};
+
+function<Node> parse_return(Ctx: c) {
+    Token start = tok_advance(c);
+    Node node;
+    node.kind = N_RETURN;
+    node.line = start.line;
+    node.col = start.col;
+    if (tok_check(c, K_IDENT) == 1 && parse_is_type_word(tok_peek(c, 0).text) == 1 &&
+        parse_looks_like_cast(c) == 1) {
+        node.declType = parse_type(c);
+        tok_expect(c, K_COLON, "':' after return type");
+        Node cast;
+        cast.kind = N_CAST;
+        cast.line = start.line;
+        cast.col = start.col;
+        cast.castType = node.declType;
+        cast.a = parse_expression(c);
+        node.a = cast;
+        node.flags = F_HAS_VALUE;
+    } else if (tok_check(c, K_SEMI) == 0 && tok_check(c, K_RBRACE) == 0 &&
+               tok_check(c, K_EOF) == 0) {
+        node.a = parse_expression(c);
+        node.flags = F_HAS_VALUE;
+    }
+    expect_statement_end(c, "return statement");
+    return node;
+};
+
+function<Node> parse_break(Ctx: c) {
+    Token start = tok_advance(c);
+    expect_statement_end(c, "'break'");
+    Node node;
+    node.kind = N_BREAK;
+    node.line = start.line;
+    node.col = start.col;
+    return node;
+};
+
+function<Node> parse_continue(Ctx: c) {
+    Token start = tok_advance(c);
+    expect_statement_end(c, "'continue'");
+    Node node;
+    node.kind = N_CONTINUE;
+    node.line = start.line;
+    node.col = start.col;
+    return node;
+};
+
+function<Node> parse_inline_asm(Ctx: c) {
+    Token start = tok_advance(c);
+    Node node;
+    node.kind = N_INLINEASM;
+    node.line = start.line;
+    node.col = start.col;
+    node.s = start.text;
+    expect_statement_end(c, "inline assembly");
+    return node;
+};
+
+function<Node> parse_expr_statement(Ctx: c) {
+    Token start = tok_peek(c, 0);
+    Node node;
+    node.kind = N_EXPRSTMT;
+    node.line = start.line;
+    node.col = start.col;
+    node.a = parse_expression(c);
+    expect_statement_end(c, "expression");
+    return node;
+};
+
+function<Node> parse_statement(Ctx: c) {
+    if (tok_check(c, K_LBRACE) == 1) return parse_block(c);
+    if (tok_check(c, K_INLINEASM) == 1) return parse_inline_asm(c);
+    if (tok_check(c, K_IDENT) == 1) {
+        string word = tok_peek(c, 0).text;
+        if (word == "if") return parse_if(c);
+        if (word == "while") return parse_while(c);
+        if (word == "return") return parse_return(c);
+        if (word == "break") return parse_break(c);
+        if (word == "continue") return parse_continue(c);
+        if (parse_is_type_name(c, word) == 1 &&
+            !(word == "file" && tok_peek(c, 1).kind == K_DOT))
+            return parse_var_decl(c);
+        if (tok_peek(c, 1).kind == K_IDENT) return parse_var_decl(c);
+    }
+    return parse_expr_statement(c);
+};
+
+function<Node> make_binary(string: op, Node: lhs, Node: rhs, Token: at) {
+    Node node;
+    node.kind = N_BINARY;
+    node.line = at.line;
+    node.col = at.col;
+    node.s = op;
+    node.a = lhs;
+    node.b = rhs;
+    return node;
+};
+
+function<Node> make_unary(string: op, Node: operand, Token: at) {
+    Node node;
+    node.kind = N_UNARY;
+    node.line = at.line;
+    node.col = at.col;
+    node.s = op;
+    node.a = operand;
+    return node;
+};
+
+function<Node> parse_expression(Ctx: c) {
+    return parse_assignment(c);
+};
+
+function<Node> parse_assignment(Ctx: c) {
+    Node lhs = parse_logical_or(c);
+    Token token = tok_peek(c, 0);
+    string op = "";
+    if (token.kind == K_ASSIGN) op = "=";
+    else if (token.kind == K_PLUSEQ) op = "+=";
+    else if (token.kind == K_MINUSEQ) op = "-=";
+    else if (token.kind == K_STAREQ) op = "*=";
+    else if (token.kind == K_SLASHEQ) op = "/=";
+    else if (token.kind == K_PERCENTEQ) op = "%=";
+    else return lhs;
+
+    if (lhs.kind != N_VAR && lhs.kind != N_INDEX && lhs.kind != N_MEMBER)
+        parse_error(c, token,
+                    "assignment target must be a variable, a field or a Vector element");
+    tok_advance(c);
+    Node rhs = parse_assignment(c);
+    Node node;
+    node.kind = N_ASSIGN;
+    node.line = token.line;
+    node.col = token.col;
+    node.s = op;
+    node.a = lhs;
+    node.b = rhs;
+    return node;
+};
+
+function<Node> parse_logical_or(Ctx: c) {
+    Node lhs = parse_logical_and(c);
+    while (tok_check(c, K_OROR) == 1) {
+        Token at = tok_advance(c);
+        Node rhs = parse_logical_and(c);
+        lhs = make_binary("||", lhs, rhs, at);
+    };
+    return lhs;
+};
+
+function<Node> parse_logical_and(Ctx: c) {
+    Node lhs = parse_bitwise_or(c);
+    while (tok_check(c, K_ANDAND) == 1) {
+        Token at = tok_advance(c);
+        Node rhs = parse_bitwise_or(c);
+        lhs = make_binary("&&", lhs, rhs, at);
+    };
+    return lhs;
+};
+
+function<Node> parse_bitwise_or(Ctx: c) {
+    Node lhs = parse_bitwise_xor(c);
+    while (tok_check(c, K_PIPE) == 1) {
+        Token at = tok_advance(c);
+        Node rhs = parse_bitwise_xor(c);
+        lhs = make_binary("|", lhs, rhs, at);
+    };
+    return lhs;
+};
+
+function<Node> parse_bitwise_xor(Ctx: c) {
+    Node lhs = parse_bitwise_and(c);
+    while (tok_check(c, K_CARET) == 1) {
+        Token at = tok_advance(c);
+        Node rhs = parse_bitwise_and(c);
+        lhs = make_binary("^", lhs, rhs, at);
+    };
+    return lhs;
+};
+
+function<Node> parse_bitwise_and(Ctx: c) {
+    Node lhs = parse_equality(c);
+    while (tok_check(c, K_AMP) == 1) {
+        Token at = tok_advance(c);
+        Node rhs = parse_equality(c);
+        lhs = make_binary("&", lhs, rhs, at);
+    };
+    return lhs;
+};
+
+function<Node> parse_equality(Ctx: c) {
+    Node lhs = parse_relational(c);
+    while (tok_check(c, K_EQEQ) == 1 || tok_check(c, K_NOTEQ) == 1) {
+        Token at = tok_advance(c);
+        Node rhs = parse_relational(c);
+        if (at.kind == K_EQEQ) lhs = make_binary("==", lhs, rhs, at);
+        else lhs = make_binary("!=", lhs, rhs, at);
+    };
+    return lhs;
+};
+
+function<Node> parse_relational(Ctx: c) {
+    Node lhs = parse_shift(c);
+    while (tok_check(c, K_LT) == 1 || tok_check(c, K_GT) == 1 ||
+           tok_check(c, K_LE) == 1 || tok_check(c, K_GE) == 1) {
+        Token at = tok_advance(c);
+        Node rhs = parse_shift(c);
+        lhs = make_binary(at.text, lhs, rhs, at);
+    };
+    return lhs;
+};
+
+function<Node> parse_shift(Ctx: c) {
+    Node lhs = parse_additive(c);
+    while (tok_check(c, K_SHL) == 1 || tok_check(c, K_SHR) == 1) {
+        Token at = tok_advance(c);
+        Node rhs = parse_additive(c);
+        if (at.kind == K_SHL) lhs = make_binary("<<", lhs, rhs, at);
+        else lhs = make_binary(">>", lhs, rhs, at);
+    };
+    return lhs;
+};
+
+function<Node> parse_additive(Ctx: c) {
+    Node lhs = parse_multiplicative(c);
+    while (tok_check(c, K_PLUS) == 1 || tok_check(c, K_MINUS) == 1) {
+        Token at = tok_advance(c);
+        Node rhs = parse_multiplicative(c);
+        if (at.kind == K_PLUS) lhs = make_binary("+", lhs, rhs, at);
+        else lhs = make_binary("-", lhs, rhs, at);
+    };
+    return lhs;
+};
+
+function<Node> parse_multiplicative(Ctx: c) {
+    Node lhs = parse_unary(c);
+    while (tok_check(c, K_STAR) == 1 || tok_check(c, K_SLASH) == 1 ||
+           tok_check(c, K_PERCENT) == 1) {
+        Token at = tok_advance(c);
+        Node rhs = parse_unary(c);
+        lhs = make_binary(at.text, lhs, rhs, at);
+    };
+    return lhs;
+};
+
+function<Node> parse_unary(Ctx: c) {
+    if (tok_check(c, K_BANG) == 1) {
+        Token at = tok_advance(c);
+        return make_unary("!", parse_unary(c), at);
+    }
+    if (tok_check(c, K_MINUS) == 1) {
+        Token at = tok_advance(c);
+        return make_unary("-", parse_unary(c), at);
+    }
+    if (tok_check(c, K_PLUS) == 1) {
+        Token at = tok_advance(c);
+        return make_unary("+", parse_unary(c), at);
+    }
+    if (tok_check(c, K_TILDE) == 1) {
+        Token at = tok_advance(c);
+        return make_unary("~", parse_unary(c), at);
+    }
+    if (tok_check(c, K_IDENT) == 1 && parse_is_type_word(tok_peek(c, 0).text) == 1 &&
+        parse_looks_like_cast(c) == 1) {
+        Token at = tok_peek(c, 0);
+        Type typ = parse_type(c);
+        tok_expect(c, K_COLON, "':' after cast type");
+        Node cast;
+        cast.kind = N_CAST;
+        cast.line = at.line;
+        cast.col = at.col;
+        cast.castType = typ;
+        cast.a = parse_unary(c);
+        return cast;
+    }
+    return parse_primary(c);
+};
+
+function<Node> parse_primary(Ctx: c) {
+    Token token = tok_peek(c, 0);
+    Node atom;
+    if (token.kind == K_INT) {
+        tok_advance(c);
+        atom.kind = N_INTLIT;
+        atom.line = token.line;
+        atom.col = token.col;
+        atom.ival = token.ival;
+    } else if (token.kind == K_FLOAT) {
+        tok_advance(c);
+        atom.kind = N_FLOATLIT;
+        atom.line = token.line;
+        atom.col = token.col;
+        atom.fval = token.fval;
+    } else if (token.kind == K_STRING) {
+        tok_advance(c);
+        atom.kind = N_STRINGLIT;
+        atom.line = token.line;
+        atom.col = token.col;
+        atom.s = token.text;
+    } else if (token.kind == K_WSTRING) {
+        tok_advance(c);
+        atom.kind = N_WSTRINGLIT;
+        atom.line = token.line;
+        atom.col = token.col;
+        atom.nums = token.wval;
+    } else if (token.kind == K_UTF16) {
+        tok_advance(c);
+        atom.kind = N_UTF16LIT;
+        atom.line = token.line;
+        atom.col = token.col;
+        atom.nums = token.u16val;
+    } else if (token.kind == K_CHAR) {
+        tok_advance(c);
+        atom.kind = N_CHARLIT;
+        atom.line = token.line;
+        atom.col = token.col;
+        atom.ival = token.ival;
+    } else if (token.kind == K_IDENT) {
+        tok_advance(c);
+        if (token.text == "true" || token.text == "false") {
+            atom.kind = N_BOOLLIT;
+            atom.line = token.line;
+            atom.col = token.col;
+            atom.bval = token.text == "true";
+        } else {
+            Node variable;
+            variable.kind = N_VAR;
+            variable.line = token.line;
+            variable.col = token.col;
+            variable.s = token.text;
+            if (tok_check(c, K_LPAREN) == 1) {
+                Node call;
+                call.kind = N_CALL;
+                call.line = token.line;
+                call.col = token.col;
+                call.s = token.text;
+                tok_advance(c);
+                call.kids = parse_arguments(c);
+                atom = call;
+            } else {
+                atom = variable;
+            }
+        }
+    } else if (token.kind == K_LPAREN) {
+        tok_advance(c);
+        atom = parse_expression(c);
+        tok_expect(c, K_RPAREN, "')' after expression");
+    } else {
+        parse_error(c, token, "expected an expression, got " + tok_description(token));
+    }
+    return parse_postfix(c, atom);
+};
+
+function<Node> parse_postfix(Ctx: c, Node: expr) {
+    while (true) {
+        if (tok_match(c, K_DOT) == 1) {
+            Token name = tok_expect(c, K_IDENT, "a field or method name");
+            if (tok_check(c, K_LPAREN) == 0) {
+                Node member;
+                member.kind = N_MEMBER;
+                member.line = name.line;
+                member.col = name.col;
+                member.s = name.text;
+                member.a = expr;
+                expr = member;
+                continue;
+            }
+            Node call;
+            call.kind = N_CALL;
+            call.line = name.line;
+            call.col = name.col;
+            call.s = name.text;
+            call.recv = expr;
+            call.flags = F_HAS_RECV;
+            tok_expect(c, K_LPAREN, "'(' after method name");
+            call.kids = parse_arguments(c);
+            expr = call;
+            continue;
+        }
+        if (tok_match(c, K_LBRACKET) == 1) {
+            Token open = c.tokens[c.tokPos - 1];
+            Node index;
+            index.kind = N_INDEX;
+            index.line = open.line;
+            index.col = open.col;
+            index.a = expr;
+            index.b = parse_expression(c);
+            tok_expect(c, K_RBRACKET, "']' after Vector index");
+            expr = index;
+            continue;
+        }
+        break;
+    };
+    return expr;
+};
+
+function<Vector<Node>> parse_arguments(Ctx: c) {
+    Vector<Node> args;
+    if (tok_check(c, K_RPAREN) == 1) {
+        tok_advance(c);
+        return args;
+    }
+    while (true) {
+        args.append(parse_expression(c));
+        if (tok_match(c, K_COMMA) == 1) continue;
+        tok_expect(c, K_RPAREN, "')' after arguments");
+        break;
+    };
+    return args;
+};
+
+function<void> parse_run(Ctx: c) {
+    parse_scan_type_names(c);
+    while (tok_check(c, K_EOF) == 0) {
+        c.pendingTypeCloses = 0;
+        if (tok_check(c, K_SEMI) == 1) {
+            tok_advance(c);
+            continue;
+        }
+        if (tok_check(c, K_IMPORTTAG) == 1) {
+            parse_import(c);
+            continue;
+        }
+        if (tok_check(c, K_CIMPORT) == 1) {
+            parse_c_import(c);
+            continue;
+        }
+        if (tok_check(c, K_CLIB) == 1) {
+            parse_c_lib(c);
+            continue;
+        }
+        if (tok_check_word(c, "function") == 1) {
+            c.program.functions.append(parse_function(c));
+            continue;
+        }
+        if (tok_check_word(c, "const") == 1) {
+            c.program.consts.append(parse_const(c));
+            continue;
+        }
+        if (tok_check_word(c, "__C__function") == 1) {
+            c.program.functions.append(parse_c_function(c));
+            continue;
+        }
+        if (tok_check_word(c, "struct") == 1) {
+            parse_struct(c, 0);
+            continue;
+        }
+        if (tok_check_word(c, "class") == 1) {
+            parse_struct(c, 1);
+            continue;
+        }
+        parse_error(c, tok_peek(c, 0),
+                    "top-level statements are not allowed; put executable code inside " +
+                    "'function<int> main(...)'");
+    };
+};

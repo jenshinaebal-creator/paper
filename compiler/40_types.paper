@@ -1,0 +1,162 @@
+// Paper 2.0.0 compiler — type construction, interning and spelling.
+
+function<Type> type_make(int: kind) {
+    Type typ;
+    typ.kind = kind;
+    return typ;
+};
+
+function<Type> type_void() { return type_make(T_VOID); };
+function<Type> type_bool() { return type_make(T_BOOL); };
+function<Type> type_int8() { return type_make(T_INT8); };
+function<Type> type_int16() { return type_make(T_INT16); };
+function<Type> type_int32() { return type_make(T_INT32); };
+function<Type> type_int64() { return type_make(T_INT64); };
+function<Type> type_float32() { return type_make(T_FLOAT32); };
+function<Type> type_float64() { return type_make(T_FLOAT64); };
+function<Type> type_string() { return type_make(T_STRING); };
+function<Type> type_wstring() { return type_make(T_WSTRING); };
+function<Type> type_utf16() { return type_make(T_UTF16); };
+function<Type> type_char() { return type_make(T_CHAR); };
+function<Type> type_dynamic() { return type_make(T_DYNAMIC); };
+function<Type> type_file() { return type_make(T_FILE); };
+function<Type> type_bytes() { return type_make(T_BYTES); };
+
+function<Type> type_pointer_to(Type: pointee) {
+    Type typ;
+    typ.kind = T_POINTER;
+    typ.pointee = pointee;
+    return typ;
+};
+
+function<Type> type_vector_of(Type: element) {
+    Type typ;
+    typ.kind = T_VECTOR;
+    typ.elem = element;
+    return typ;
+};
+
+function<Type> type_struct(Ctx: c, string: name) {
+    int64 index = 0;
+    while (index < c.structTypes.length()) {
+        if (c.structTypes[index].name == name) return c.structTypes[index];
+        index += 1;
+    };
+    Type typ;
+    typ.kind = T_STRUCT;
+    typ.name = name;
+    typ.size = 0;
+    c.structTypes.append(typ);
+    return typ;
+};
+
+function<int> type_size(Type: typ) {
+    if (typ.kind == T_BOOL) return 1;
+    if (typ.kind == T_CHAR) return 1;
+    if (typ.kind == T_INT8) return 1;
+    if (typ.kind == T_INT16) return 2;
+    if (typ.kind == T_INT32) return 4;
+    if (typ.kind == T_FLOAT32) return 4;
+    if (typ.kind == T_INT64) return 8;
+    if (typ.kind == T_FLOAT64) return 8;
+    if (typ.kind == T_STRING) return 8;
+    if (typ.kind == T_WSTRING) return 8;
+    if (typ.kind == T_UTF16) return 8;
+    if (typ.kind == T_POINTER) return 8;
+    if (typ.kind == T_DYNAMIC) return 16;
+    if (typ.kind == T_FILE) return 8;
+    if (typ.kind == T_BYTES) return 8;
+    if (typ.kind == T_VECTOR) return 8;
+    if (typ.kind == T_STRUCT) return 8;
+    return 0;
+};
+
+function<bool> type_is_integer(Type: typ) {
+    return typ.kind == T_BOOL || typ.kind == T_CHAR || typ.kind == T_INT8 ||
+           typ.kind == T_INT16 || typ.kind == T_INT32 || typ.kind == T_INT64;
+};
+
+function<bool> type_is_float(Type: typ) {
+    return typ.kind == T_FLOAT32 || typ.kind == T_FLOAT64;
+};
+
+function<bool> type_is_numeric(Type: typ) {
+    return type_is_integer(typ) == 1 || type_is_float(typ) == 1;
+};
+
+function<bool> type_is_string_like(Type: typ) {
+    return typ.kind == T_STRING || typ.kind == T_WSTRING || typ.kind == T_UTF16;
+};
+
+function<int> type_tag(Type: typ) {
+    if (typ.kind == T_BOOL) return 1;
+    if (typ.kind == T_INT8 || typ.kind == T_INT16 || typ.kind == T_INT32 ||
+        typ.kind == T_INT64)
+        return 2;
+    if (typ.kind == T_FLOAT32 || typ.kind == T_FLOAT64) return 3;
+    if (typ.kind == T_STRING) return 4;
+    if (typ.kind == T_WSTRING) return 5;
+    if (typ.kind == T_UTF16) return 6;
+    if (typ.kind == T_CHAR) return 7;
+    return 0;
+};
+
+function<string> type_name_of(Type: typ) {
+    if (typ.kind == T_VOID) return "void";
+    if (typ.kind == T_BOOL) return "bool";
+    if (typ.kind == T_INT8) return "int8";
+    if (typ.kind == T_INT16) return "int16";
+    if (typ.kind == T_INT32) return "int32";
+    if (typ.kind == T_INT64) return "int64";
+    if (typ.kind == T_FLOAT32) return "float";
+    if (typ.kind == T_FLOAT64) return "double";
+    if (typ.kind == T_STRING) return "string";
+    if (typ.kind == T_WSTRING) return "wstring";
+    if (typ.kind == T_UTF16) return "strutf16";
+    if (typ.kind == T_CHAR) return "char";
+    if (typ.kind == T_DYNAMIC) return "dynamic";
+    if (typ.kind == T_FILE) return "file";
+    if (typ.kind == T_BYTES) return "bytes";
+    if (typ.kind == T_POINTER) return type_name_of(typ.pointee) + "*";
+    if (typ.kind == T_VECTOR) return "Vector<" + type_name_of(typ.elem) + ">";
+    if (typ.kind == T_STRUCT) return typ.name;
+    return "<none>";
+};
+
+function<int> type_same(Type: a, Type: b) {
+    if (a.kind != b.kind) return 0;
+    if (a.kind == T_POINTER) return type_same(a.pointee, b.pointee);
+    if (a.kind == T_VECTOR) return type_same(a.elem, b.elem);
+    if (a.kind == T_STRUCT) return a.name == b.name;
+    return 1;
+};
+
+function<Type> type_parse_name(Ctx: c, string: name) {
+    if (name == "") return type_void();
+    int64 length = strlen(name);
+    if (length > 0) {
+        bytes data = bytes_from_string(name);
+        if (u_byte(data, length - 1) == 42)
+            return type_pointer_to(type_parse_name(c, u_slice(data, 0, length - 1)));
+        if (u_starts_with_at(data, 0, "Vector<") == 1 && u_byte(data, length - 1) == 62) {
+            Type element = type_parse_name(c, u_slice(data, 7, length - 1));
+            return type_vector_of(element);
+        }
+    }
+    if (name == "void") return type_void();
+    if (name == "bool") return type_bool();
+    if (name == "int" || name == "int64") return type_int64();
+    if (name == "int8") return type_int8();
+    if (name == "int16") return type_int16();
+    if (name == "int32") return type_int32();
+    if (name == "float") return type_float32();
+    if (name == "double") return type_float64();
+    if (name == "string") return type_string();
+    if (name == "wstring") return type_wstring();
+    if (name == "strutf16") return type_utf16();
+    if (name == "char") return type_char();
+    if (name == "dynamic") return type_dynamic();
+    if (name == "file") return type_file();
+    if (name == "bytes") return type_bytes();
+    return type_struct(c, name);
+};

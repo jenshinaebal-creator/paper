@@ -472,11 +472,13 @@
     <section>
       <h2 id="overview">Overview</h2>
       <p>
-        Paper is a statically typed, compiled language implemented in C++17. The
-        compiler <code>./paper</code> lexes, parses, type-checks and emits
-        x86-64 assembly in GNU <code>as</code> Intel syntax. The assembly is
-        assembled and linked together with a small runtime object by
-        <code>g++</code>. There is no interpreter and no bytecode.
+        Paper is a statically typed, compiled language. Version 2.0.0 is a
+        Paper-hosted rewrite: the frozen C++17 compiler in <code>src/</code>
+        (<code>./paper</code> after <code>make</code>) is stage0, and the
+        compiler in <code>compiler/</code> is written in the Paper subset it
+        compiles. Both lex, parse, type-check and emit x86-64 assembly in GNU
+        <code>as</code> Intel syntax; the assembly is linked with a runtime
+        object by <code>g++</code>. There is no interpreter and no bytecode.
       </p>
       <p>
         The language is deliberately small: scalar numeric types, three string
@@ -529,13 +531,25 @@ function&lt;int&gt; main(int: argc, Vector&lt;string&gt;: argv) {
 
       <h3 id="build">Build the compiler</h3>
       <p>
-        Requirements: Linux x86-64, a C++17 compiler for the compiler itself,
-        and <code>g++</code> plus GNU <code>as</code> on <code>PATH</code> at
-        compile time. Generated executables need the standard C/C++ runtime
-        (libc and libstdc++).
+        Requirements: Linux x86-64, a C++17 compiler for stage0, and
+        <code>g++</code> plus GNU <code>as</code> on <code>PATH</code> at
+        compile time. Building the Paper-hosted compiler also needs
+        <code>python3</code> and stage0's <code>src/runtime.cpp</code>. Generated
+        executables need the standard C/C++ runtime (libc and libstdc++).
       </p>
       <pre><code>make
-./paper run examples/hello.paper</code></pre>
+./paper run examples/hello.paper
+make compiler        # 2.0.0 Paper-hosted compiler -> compiler/.build/paperc
+PAPER_BIN=compiler/.build/paperc ./tests/run.sh</code></pre>
+      <p>
+        <code>compiler/build.sh</code> concatenates <code>compiler/*.paper</code>
+        into <code>.build/compiler.paper</code> and builds it with the selected
+        stage. The three-stage bootstrap (stage0 → stage1 → stage2 → stage3) is
+        recorded in <code>compiler/README.md</code>; stage2 and stage3 pass the
+        full suite and <code>tests/differential.sh</code>, which compares
+        assembly, metadata, stdout, stderr and exit status byte-for-byte against
+        stage0.
+      </p>
 
       <h3 id="first-program">First program</h3>
       <pre><code>&lt;IMPORT&gt;MainLib&lt;IMPORT&gt;
@@ -2133,30 +2147,53 @@ native executable</code></pre>
         object, its dependencies and the runtime into the executable.
       </p>
 
+      <h3 id="paper-compiler">Paper-hosted compiler (2.0.0)</h3>
+      <p>
+        The 2.0.0 compiler lives in <code>compiler/*.paper</code>: shared
+        records and state, utilities, lexer, parser, types, sema, codegen, ELF
+        metadata, C bridge and driver. <code>compiler/build.sh</code>
+        concatenates the modules and invokes <code>$PAPER</code> (stage0 by
+        default). The driver accepts the same five commands and flags, emits the
+        same assembly and diagnostics, and writes the same
+        <code>paperlib 2</code> metadata. <code>tests/run.sh</code> selects a
+        compiler with <code>PAPER_BIN</code>; <code>tests/differential.sh</code>
+        compares stage0 with any stage over the whole suite.
+      </p>
+      <pre><code>make compiler
+PAPER=compiler/.build/paperc BUILD_DIR=compiler/.build/stage2 \
+  OUT=compiler/.build/paperc2 compiler/build.sh
+PAPER_BIN=compiler/.build/paperc2 ./tests/run.sh
+./tests/differential.sh ./paper compiler/.build/paperc2</code></pre>
+
       <h3 id="paper-runtime">Paper-hosted runtime</h3>
       <p>
         <code>runtime/MainLib.paper</code>, <code>StdFileIO.paper</code>,
         <code>Rnd_O.paper</code> and <code>Vector.paper</code> implement the
-        runtime symbols in Paper. They declare libc through
-        <code>&lt;C_IMPORT&gt;</code>/<code>&lt;C_LIB&gt;</code>, keep the exact
+        runtime symbols in pure Paper plus <code>inline__asm__</code> Linux
+        x86-64 syscalls (<code>read</code>, <code>write</code>,
+        <code>open</code>, <code>close</code>, <code>lseek</code>,
+        <code>fstat</code>, <code>mmap</code>, <code>exit</code>,
+        <code>execve</code>, <code>fork</code>, <code>pipe</code>,
+        <code>wait4</code>, <code>ioctl</code>). There is no
+        <code>&lt;C_IMPORT&gt;</code> and no embedded C. They keep the exact
         symbol names and ABI (<code>paper_print</code>, <code>paper_alloc</code>,
         <code>paper_strlen</code>, <code>paper_vec_*</code>,
         <code>paper_file_*</code>, <code>paper_bytes_*</code>,
         <code>paper_args_create</code>, <code>paper_rnd</code>,
         <code>paper_parse_*</code>, <code>paper_sys_*</code>) and the exact
-        fail-closed error text. Low-level tag/byte work lives in embedded C
-        bodies; inline-assembly shims preserve the two-word dynamic return.
+        fail-closed error text. Byte/tag work lives in inline assembly;
+        inline-assembly shims preserve the two-word dynamic return.
       </p>
       <pre><code>make runtime                                  # runtime/paper_runtime.o
 ./paper run examples/hello.paper --runtime runtime/paper_runtime.o</code></pre>
       <p>
         <code>--runtime-symbols</code> (used by <code>runtime/build.sh</code>)
         emits <code>paper_&lt;name&gt;</code> instead of
-        <code>paper_fn_&lt;name&gt;</code> and makes embedded C bodies external
-        so the assembly shims can call them after <code>ld -r</code>. The
-        embedded C++ runtime remains the default; <code>make test</code> builds
-        the Paper runtime and runs a representative slice with
-        <code>--runtime</code>.
+        <code>paper_fn_&lt;name&gt;</code> so the merged object provides the
+        runtime symbols. The embedded C++ runtime remains the default for
+        <code>paper build/run</code> without <code>--runtime</code>, as in
+        1.0.0; <code>make test</code> builds the Paper runtime and runs a
+        representative slice with <code>--runtime</code>.
       </p>
 
       <h3 id="repo-map">Repository map</h3>
@@ -2164,7 +2201,10 @@ native executable</code></pre>
         <table>
           <thead><tr><th>Path</th><th>Role</th></tr></thead>
           <tbody>
-            <tr><td><code>src/lexer.*</code></td><td>Tokens, literals, escapes, comments, UTF-8 handling, raw inline-assembly bodies.</td></tr>
+            <tr><td><code>compiler/</code></td><td>2.0.0 Paper-hosted compiler modules (<code>00_prelude</code> through <code>90_driver</code>) and <code>build.sh</code>; built by <code>make compiler</code> or the stage selected with <code>PAPER</code>.</td></tr>
+            <tr><td><code>compiler/README.md</code></td><td>Bootstrap record, timings, design decisions and known gaps for 2.0.0.</td></tr>
+            <tr><td><code>tests/differential.sh</code></td><td>Stage0-vs-stageN comparison of assembly/metadata and program stdout/stderr/exit status.</td></tr>
+            <tr><td><code>src/lexer.*</code></td><td>Stage0 tokens, literals, escapes, comments, UTF-8 handling, raw inline-assembly bodies.</td></tr>
             <tr><td><code>src/parser.*</code></td><td>Recursive descent and precedence climbing; imports, generics, top-level constants, method calls, indexing and map sugar, inline assembly statements.</td></tr>
             <tr><td><code>src/ast.h</code></td><td>AST, function, constant and program model.</td></tr>
             <tr><td><code>src/sema.*</code></td><td>Scopes, type checking, import gating, imported library signatures, method/map resolution, constant evaluation, cyclic struct layout, conversions, entry-point rules, inline-assembly gating.</td></tr>
@@ -2172,7 +2212,7 @@ native executable</code></pre>
             <tr><td><code>src/cffi.*</code></td><td>C type mapping, generated C bridge and Paper-ABI wrappers for C functions; public bodies in runtime mode.</td></tr>
             <tr><td><code>src/library.*</code></td><td>Library object lookup, ELF64 <code>.paper_exports</code> metadata parsing (v1/v2), recursive dependency resolution.</td></tr>
             <tr><td><code>src/runtime.cpp</code></td><td>MainLib, StdFileIO, Rnd_O, Sys and Vector runtime embedded as C++ and compiled per build.</td></tr>
-            <tr><td><code>runtime/</code></td><td>Paper-hosted runtime sources and <code>build.sh</code>; linked with <code>--runtime</code>.</td></tr>
+            <tr><td><code>runtime/</code></td><td>Pure-Paper runtime sources (syscalls + inline assembly, no C interop) and <code>build.sh</code>; linked with <code>--runtime</code>.</td></tr>
             <tr><td><code>src/main.cpp</code></td><td>CLI driver, temp directories, library compilation, C bridge compilation, assembler/linker invocation.</td></tr>
             <tr><td><code>examples/</code></td><td>Runnable sample programs; library demo in <code>examples/library/</code>; see <code>examples/README.md</code>.</td></tr>
             <tr><td><code>tests/</code></td><td>End-to-end cases, error cases and expected output; <code>make test</code>.</td></tr>
@@ -2406,7 +2446,8 @@ paper run file.paper --runtime paper_runtime.o</code></pre>
         <li>Integer overflow wraps at the destination width; <code>INT64_MIN / -1</code> traps via <code>idiv</code> overflow.</li>
         <li>Library objects are ELF relocatables built by this compiler (<code>paperlib 2</code> metadata; version 1 is still read). Every non-<code>main</code> function is exported; there is no private visibility, namespacing or symbol versioning, and cyclic library dependencies are rejected. Struct layouts, method signatures and constants are exported; field defaults and private-method visibility are not, so imported fields start zeroed and imported methods are callable. Objects must be rebuilt when the metadata format changes.</li>
         <li>Library files must be named <code>&lt;ImportName&gt;.o</code> and are searched in <code>/lib/paper</code> (or <code>PAPER_LIBDIR</code>), the importing source's directory, the current directory and <code>PAPER_LIBPATH</code>. The default library directory may require write permission.</li>
-        <li>The compiler itself requires <code>g++</code>/GNU as at compile time; generated programs require libc and libstdc++.</li>
+        <li>The compiler itself requires <code>g++</code>/GNU as at compile time; generated programs require libc and libstdc++. The 2.0.0 compiler additionally needs stage0 (<code>./paper</code>) and <code>src/runtime.cpp</code> at build time, and its driver shells out to <code>mktemp</code>, <code>realpath</code>, <code>test</code>, <code>rm</code> and <code>mkdir</code>.</li>
+        <li>The embedded C++ runtime remains the default in 2.0.0. The pure-Paper runtime selected with <code>--runtime</code> uses a non-freeing mmap allocator, implements <code>%g</code> with six significant digits, rejects <code>"-9223372036854775808"</code> as <code>parse_int</code> overflow, and may reorder C <code>stdio</code> output at exit because Paper writes through raw syscalls. Paper string literals with an embedded <code>\0</code> are truncated in generated data.</li>
       </ul>
     </section>
 
@@ -2414,7 +2455,7 @@ paper run file.paper --runtime paper_runtime.o</code></pre>
 </div>
 
 <footer>
-  <span>Paper 0.11.0 · Language documentation</span>
+  <span>Paper 2.0.0 · Language documentation</span>
   <span>Source of truth: <code>README.md</code>, <code>AGENTS.md</code> and the tests under <code>tests/</code>.</span>
 </footer>
 

@@ -1,158 +1,246 @@
-<C_IMPORT>stdio.h<C_IMPORT>
-<C_IMPORT>stdlib.h<C_IMPORT>
-<C_IMPORT>string.h<C_IMPORT>
-<C_IMPORT>stdint.h<C_IMPORT>
-<C_IMPORT>"paper_runtime_types.h"<C_IMPORT>
+<IMPORT>assembly<IMPORT>
 
-// ---------------------------------------------------------------------------
-// StdFileIO helpers. File handles are NUL-terminated path strings allocated by
-// file.open, exactly like the C++ runtime, so the metadata and user-visible
-// handle semantics stay identical.
-// ---------------------------------------------------------------------------
+// Paper-hosted StdFileIO. File handles remain NUL-terminated path strings
+// allocated on the heap, exactly like the C++ runtime, so handle semantics and
+// the exported symbols are unchanged.
 
-__C__function<string> file_rt_path(int64: handle) {
-    const char *path = (const char *)(uintptr_t)handle;
-    if (!path || path[0] == '\0') main_rt_fail("file: handle is not open");
-    return (char *)path;
-}
+function<int64> file_open_sys(string: path, int64: flags, int64: mode) {
+    inline__asm__(mov rax, 2
+                  syscall
+                  leave
+                  ret);
+};
 
-__C__function<int64> file_rt_open(string: name) {
-    if (!name) main_rt_fail("file.open: null file name");
-    FILE *probe = fopen(name, "ab");
-    if (!probe) main_rt_fail("file.open: cannot open file");
-    fclose(probe);
-    size_t length = strlen(name);
-    char *path = (char *)malloc(length + 1);
-    if (!path) main_rt_fail("file.open: out of memory");
-    memcpy(path, name, length + 1);
-    return (int64_t)(uintptr_t)path;
-}
+function<int64> file_read_sys(int64: fd, string*: buffer, int64: count) {
+    inline__asm__(mov rax, 0
+                  syscall
+                  leave
+                  ret);
+};
 
-__C__function<int64> file_rt_append(int64: handle, int64: tag, int64: payload) {
-    const char *path = file_rt_path(handle);
-    FILE *out = fopen(path, "ab");
-    if (!out) main_rt_fail("file.append: cannot open file");
-    main_rt_write_stream((int64_t)(uintptr_t)out, tag, payload);
-    fclose(out);
-    return handle;
-}
+function<int64> file_write_sys(int64: fd, string*: buffer, int64: count) {
+    inline__asm__(mov rax, 1
+                  syscall
+                  leave
+                  ret);
+};
 
-__C__function<int64> file_rt_write(int64: handle, int64: tag, int64: payload) {
-    const char *path = file_rt_path(handle);
-    FILE *out = fopen(path, "wb");
-    if (!out) main_rt_fail("file.write: cannot open file");
-    main_rt_write_stream((int64_t)(uintptr_t)out, tag, payload);
-    fclose(out);
-    return handle;
-}
+function<int64> file_close_sys(int64: fd) {
+    inline__asm__(mov rax, 3
+                  syscall
+                  leave
+                  ret);
+};
 
-__C__function<int64> file_rt_read(int64: handle, string*: buffer) {
-    char *target = (char *)buffer;
-    if (!target) main_rt_fail("file.read: null buffer");
-    const char *path = file_rt_path(handle);
-    FILE *in = fopen(path, "rb");
-    if (!in) main_rt_fail("file.read: cannot open file");
-    size_t count = fread(target, 1, 4095, in);
-    target[count] = '\0';
-    fclose(in);
-    return (int64_t)count;
-}
+function<int64> file_lseek_sys(int64: fd, int64: offset, int64: whence) {
+    inline__asm__(mov rax, 8
+                  syscall
+                  leave
+                  ret);
+};
 
-__C__function<int64> file_rt_size(int64: handle) {
-    const char *path = file_rt_path(handle);
-    FILE *in = fopen(path, "rb");
-    if (!in) main_rt_fail("file.size: cannot open file");
-    if (fseek(in, 0, SEEK_END) != 0) {
-        fclose(in);
-        main_rt_fail("file.size: cannot seek");
-    }
-    long offset = ftell(in);
-    fclose(in);
-    if (offset < 0) main_rt_fail("file.size: cannot determine size");
-    return (int64_t)offset;
-}
+function<int64> file_fstat_sys(int64: fd, string*: statBuffer) {
+    inline__asm__(mov rax, 5
+                  syscall
+                  leave
+                  ret);
+};
 
-__C__function<int64> file_rt_read_at(int64: handle, int64: offset, int64: length) {
-    if (offset < 0) main_rt_fail("file.read_at: offset must be >= 0");
-    if (length < 0 || length > PAPER_MAX_ALLOCATION)
-        main_rt_fail("file.read_at: length must be between 0 and 67108864 bytes");
-    const char *path = file_rt_path(handle);
-    FILE *in = fopen(path, "rb");
-    if (!in) main_rt_fail("file.read_at: cannot open file");
-    if (fseek(in, (long)offset, SEEK_SET) != 0) {
-        fclose(in);
-        main_rt_fail("file.read_at: cannot seek");
-    }
-    int64_t bytesHandle = main_rt_bytes_alloc(length);
-    PaperRtBytes *bytes = (PaperRtBytes *)(uintptr_t)bytesHandle;
-    size_t count = fread(bytes->data, 1, (size_t)length, in);
-    int failed = ferror(in) != 0;
-    fclose(in);
-    if (failed) main_rt_fail("file.read_at: read failed");
-    bytes->length = (int64_t)count;
-    return bytesHandle;
-}
+function<int64> file_load8(string*: pointer, int64: offset) {
+    inline__asm__(mov rax, qword ptr [rdi+rsi]
+                  leave
+                  ret);
+};
 
-__C__function<int64> file_rt_write_bytes(int64: handle, int64: data) {
-    const char *path = file_rt_path(handle);
-    PaperRtBytes *bytes = (PaperRtBytes *)(uintptr_t)data;
-    if (!bytes) main_rt_fail("file.write_bytes: null bytes handle");
-    FILE *out = fopen(path, "wb");
-    if (!out) main_rt_fail("file.write_bytes: cannot open file");
-    size_t written = bytes->length > 0
-                         ? fwrite(bytes->data, 1, (size_t)bytes->length, out)
-                         : 0;
-    int ok = fclose(out) == 0 && written == (size_t)bytes->length;
-    if (!ok) main_rt_fail("file.write_bytes: write failed");
-    return handle;
-}
+function<void> file_store8(string*: pointer, int64: offset, int64: value) {
+    inline__asm__(mov qword ptr [rdi+rsi], rdx
+                  leave
+                  ret);
+};
 
-__C__function<int64> file_rt_append_bytes(int64: handle, int64: data) {
-    const char *path = file_rt_path(handle);
-    PaperRtBytes *bytes = (PaperRtBytes *)(uintptr_t)data;
-    if (!bytes) main_rt_fail("file.append_bytes: null bytes handle");
-    FILE *out = fopen(path, "ab");
-    if (!out) main_rt_fail("file.append_bytes: cannot open file");
-    size_t written = bytes->length > 0
-                         ? fwrite(bytes->data, 1, (size_t)bytes->length, out)
-                         : 0;
-    int ok = fclose(out) == 0 && written == (size_t)bytes->length;
-    if (!ok) main_rt_fail("file.append_bytes: write failed");
-    return handle;
-}
+function<int64> file_load1u(string*: pointer, int64: offset) {
+    inline__asm__(movzx eax, byte ptr [rdi+rsi]
+                  leave
+                  ret);
+};
 
-// ---------------------------------------------------------------------------
-// Runtime symbols.
-// ---------------------------------------------------------------------------
+function<void> file_store1(string*: pointer, int64: offset, int64: value) {
+    inline__asm__(mov byte ptr [rdi+rsi], dl
+                  leave
+                  ret);
+};
+
+function<void> file_copy(string*: destination, string*: source, int64: count) {
+    inline__asm__(mov rcx, rdx
+                  rep movsb
+                  leave
+                  ret);
+};
+
+function<void> file_fail(string: message) {
+    inline__asm__(call paper_rt_fail
+                  leave
+                  ret);
+};
+
+function<int64> file_alloc(int64: size) {
+    inline__asm__(call paper_rt_alloc
+                  leave
+                  ret);
+};
+
+function<void> file_write_dynamic(int64: fd, int64: tag, int64: payload) {
+    inline__asm__(call paper_rt_write_dynamic_fd
+                  leave
+                  ret);
+};
+
+function<int64> file_bytes_alloc(int64: length) {
+    inline__asm__(call paper_bytes_alloc
+                  leave
+                  ret);
+};
+
+function<int64> file_bytes_data(int64: handle) {
+    inline__asm__(call paper_rt_bytes_data
+                  leave
+                  ret);
+};
+
+function<void> file_bytes_set_length(int64: handle, int64: length) {
+    inline__asm__(call paper_rt_bytes_set_length
+                  leave
+                  ret);
+};
+
+function<int64> file_strlen(string: text) {
+    int64 length = 0;
+    while (true) {
+        if (file_load1u(string*: text, length) == 0) break;
+        length += 1;
+    };
+    return length;
+};
+
+function<string> file_path(int64: handle) {
+    if (handle == 0) file_fail("file: handle is not open");
+    if (file_load1u(string*: handle, 0) == 0) file_fail("file: handle is not open");
+    return string: (string*: handle);
+};
 
 function<int64> file_open(string: name) {
-    return file_rt_open(name);
+    if (int64: (string*: name) == 0) file_fail("file.open: null file name");
+    int64 probe = file_open_sys(name, 0x441, 438);
+    if (probe < 0) file_fail("file.open: cannot open file");
+    file_close_sys(probe);
+    int64 length = file_strlen(name);
+    int64 path = file_alloc(length + 1);
+    file_copy(string*: path, string*: name, length);
+    file_store1(string*: path, length, 0);
+    return path;
 };
 
 function<int64> file_append(int64: handle, int64: tag, int64: payload) {
-    return file_rt_append(handle, tag, payload);
+    string path = file_path(handle);
+    int64 fd = file_open_sys(path, 0x441, 438);
+    if (fd < 0) file_fail("file.append: cannot open file");
+    file_write_dynamic(fd, tag, payload);
+    file_close_sys(fd);
+    return handle;
 };
 
 function<int64> file_write(int64: handle, int64: tag, int64: payload) {
-    return file_rt_write(handle, tag, payload);
+    string path = file_path(handle);
+    int64 fd = file_open_sys(path, 0x241, 438);
+    if (fd < 0) file_fail("file.write: cannot open file");
+    file_write_dynamic(fd, tag, payload);
+    file_close_sys(fd);
+    return handle;
 };
 
 function<int64> file_read(int64: handle, string*: buffer) {
-    return file_rt_read(handle, buffer);
+    if (int64: buffer == 0) file_fail("file.read: null buffer");
+    string path = file_path(handle);
+    int64 fd = file_open_sys(path, 0, 0);
+    if (fd < 0) file_fail("file.read: cannot open file");
+    int64 count = file_read_sys(fd, buffer, 4095);
+    if (count < 0) count = 0;
+    file_store1(buffer, count, 0);
+    file_close_sys(fd);
+    return count;
 };
 
 function<int64> file_size(int64: handle) {
-    return file_rt_size(handle);
+    string path = file_path(handle);
+    int64 fd = file_open_sys(path, 0, 0);
+    if (fd < 0) file_fail("file.size: cannot open file");
+    int64 statBuffer = file_alloc(160);
+    if (file_fstat_sys(fd, string*: statBuffer) != 0) {
+        file_close_sys(fd);
+        file_fail("file.size: cannot seek");
+    }
+    int64 size = file_load8(string*: statBuffer, 48);
+    file_close_sys(fd);
+    if (size < 0) file_fail("file.size: cannot determine size");
+    return size;
 };
 
 function<int64> file_read_at(int64: handle, int64: offset, int64: length) {
-    return file_rt_read_at(handle, offset, length);
+    if (offset < 0) file_fail("file.read_at: offset must be >= 0");
+    if (length < 0 || length > 67108864)
+        file_fail("file.read_at: length must be between 0 and 67108864 bytes");
+    string path = file_path(handle);
+    int64 fd = file_open_sys(path, 0, 0);
+    if (fd < 0) file_fail("file.read_at: cannot open file");
+    if (file_lseek_sys(fd, offset, 0) < 0) {
+        file_close_sys(fd);
+        file_fail("file.read_at: cannot seek");
+    }
+    int64 bytesHandle = file_bytes_alloc(length);
+    int64 data = file_bytes_data(bytesHandle);
+    int64 count = 0;
+    while (count < length) {
+        int64 got = file_read_sys(fd, string*: (data + count), length - count);
+        if (got <= 0) break;
+        count += got;
+    };
+    file_close_sys(fd);
+    file_bytes_set_length(bytesHandle, count);
+    return bytesHandle;
+};
+
+function<int64> file_write_all(int64: fd, int64: data, int64: length) {
+    int64 written = 0;
+    while (written < length) {
+        int64 got = file_write_sys(fd, string*: (data + written), length - written);
+        if (got <= 0) return written;
+        written += got;
+    };
+    return written;
 };
 
 function<int64> file_write_bytes(int64: handle, int64: data) {
-    return file_rt_write_bytes(handle, data);
+    string path = file_path(handle);
+    if (data == 0) file_fail("file.write_bytes: null bytes handle");
+    int64 fd = file_open_sys(path, 0x241, 438);
+    if (fd < 0) file_fail("file.write_bytes: cannot open file");
+    int64 length = file_load8(string*: data, 0);
+    int64 payload = file_load8(string*: data, 16);
+    int64 written = file_write_all(fd, payload, length);
+    file_close_sys(fd);
+    if (written != length) file_fail("file.write_bytes: write failed");
+    return handle;
 };
 
 function<int64> file_append_bytes(int64: handle, int64: data) {
-    return file_rt_append_bytes(handle, data);
+    string path = file_path(handle);
+    if (data == 0) file_fail("file.append_bytes: null bytes handle");
+    int64 fd = file_open_sys(path, 0x441, 438);
+    if (fd < 0) file_fail("file.append_bytes: cannot open file");
+    int64 length = file_load8(string*: data, 0);
+    int64 payload = file_load8(string*: data, 16);
+    int64 written = file_write_all(fd, payload, length);
+    file_close_sys(fd);
+    if (written != length) file_fail("file.append_bytes: write failed");
+    return handle;
 };

@@ -1,873 +1,1363 @@
 <IMPORT>assembly<IMPORT>
 
-<C_IMPORT>stdio.h<C_IMPORT>
-<C_IMPORT>stdlib.h<C_IMPORT>
-<C_IMPORT>string.h<C_IMPORT>
-<C_IMPORT>stdint.h<C_IMPORT>
-<C_IMPORT>unistd.h<C_IMPORT>
-<C_IMPORT>termios.h<C_IMPORT>
-<C_IMPORT>errno.h<C_IMPORT>
-<C_IMPORT>sys/wait.h<C_IMPORT>
-<C_IMPORT>"paper_runtime_types.h"<C_IMPORT>
-<C_IMPORT>"mainlib_state.h"<C_IMPORT>
+// Paper-hosted MainLib: dynamic values, bytes, strings, number parsing,
+// process and environment helpers. Everything below is Paper plus raw
+// Linux x86-64 syscalls; there is no C interop in this file.
 
 // ---------------------------------------------------------------------------
-// Low-level C helpers. They are compiled into the runtime object by the C
-// bridge and are public in runtime mode, so the inline-assembly ABI shims below
-// can call them directly.
+// Raw syscalls. Each function's body is one asm block and returns directly, so
+// the incoming argument registers are still intact.
 // ---------------------------------------------------------------------------
 
-__C__function<void> main_rt_fail(string: message) {
-    fprintf(stderr, "paper runtime error: %s\n", message ? message : "(null)");
-    fflush(stderr);
-    exit(1);
-}
+function<int64> rt_read(int64: fd, string*: buffer, int64: count) {
+    inline__asm__(mov rax, 0
+                  syscall
+                  leave
+                  ret);
+};
 
-__C__function<void> main_rt_write_cp_stream(int64: stream, int64: cp) {
-    FILE *out = (FILE *)(uintptr_t)stream;
-    unsigned char buffer[4];
-    if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) cp = 0xFFFD;
-    if (cp <= 0x7F) {
-        buffer[0] = (unsigned char)cp;
-        fwrite(buffer, 1, 1, out);
-    } else if (cp <= 0x7FF) {
-        buffer[0] = (unsigned char)(0xC0 | (cp >> 6));
-        buffer[1] = (unsigned char)(0x80 | (cp & 0x3F));
-        fwrite(buffer, 1, 2, out);
-    } else if (cp <= 0xFFFF) {
-        buffer[0] = (unsigned char)(0xE0 | (cp >> 12));
-        buffer[1] = (unsigned char)(0x80 | ((cp >> 6) & 0x3F));
-        buffer[2] = (unsigned char)(0x80 | (cp & 0x3F));
-        fwrite(buffer, 1, 3, out);
-    } else {
-        buffer[0] = (unsigned char)(0xF0 | (cp >> 18));
-        buffer[1] = (unsigned char)(0x80 | ((cp >> 12) & 0x3F));
-        buffer[2] = (unsigned char)(0x80 | ((cp >> 6) & 0x3F));
-        buffer[3] = (unsigned char)(0x80 | (cp & 0x3F));
-        fwrite(buffer, 1, 4, out);
-    }
-}
+function<int64> rt_write(int64: fd, string*: buffer, int64: count) {
+    inline__asm__(mov rax, 1
+                  syscall
+                  leave
+                  ret);
+};
 
-__C__function<void> main_rt_write_wstr_stream(int64: stream, int64: pointer) {
-    const uint32_t *text = (const uint32_t *)(uintptr_t)pointer;
-    if (!text) return;
-    for (size_t i = 0; text[i] != 0; ++i)
-        main_rt_write_cp_stream(stream, text[i]);
-}
+function<int64> rt_open(string: path, int64: flags, int64: mode) {
+    inline__asm__(mov rax, 2
+                  syscall
+                  leave
+                  ret);
+};
 
-__C__function<void> main_rt_write_u16_stream(int64: stream, int64: pointer) {
-    const uint16_t *text = (const uint16_t *)(uintptr_t)pointer;
-    if (!text) return;
-    for (size_t i = 0; text[i] != 0; ++i) {
-        uint32_t cp = text[i];
-        if (cp >= 0xD800 && cp <= 0xDBFF && text[i + 1] >= 0xDC00 &&
-            text[i + 1] <= 0xDFFF) {
-            cp = 0x10000 + ((cp - 0xD800) << 10) + (text[i + 1] - 0xDC00);
-            ++i;
-        } else if (cp >= 0xD800 && cp <= 0xDFFF) {
-            cp = 0xFFFD;
-        }
-        main_rt_write_cp_stream(stream, cp);
-    }
-}
+function<int64> rt_close(int64: fd) {
+    inline__asm__(mov rax, 3
+                  syscall
+                  leave
+                  ret);
+};
 
-__C__function<double> main_rt_bits_to_double(int64: bits) {
-    double value;
-    memcpy(&value, &bits, sizeof(value));
-    return value;
-}
+function<int64> rt_lseek(int64: fd, int64: offset, int64: whence) {
+    inline__asm__(mov rax, 8
+                  syscall
+                  leave
+                  ret);
+};
 
-__C__function<int64> main_rt_double_bits(double: value) {
-    int64_t bits = 0;
-    memcpy(&bits, &value, sizeof(bits));
-    return bits;
-}
+function<int64> rt_fstat(int64: fd, string*: statBuffer) {
+    inline__asm__(mov rax, 5
+                  syscall
+                  leave
+                  ret);
+};
 
-__C__function<int64> main_rt_write_stream(int64: stream, int64: tag, int64: payload) {
-    FILE *out = (FILE *)(uintptr_t)stream;
-    switch (tag) {
-        case 1:
-            fputs(payload ? "true" : "false", out);
-            break;
-        case 2:
-            fprintf(out, "%lld", (long long)payload);
-            break;
-        case 3:
-            fprintf(out, "%g", main_rt_bits_to_double(payload));
-            break;
-        case 4: {
-            const char *text = payload ? (const char *)(uintptr_t)payload : "";
-            fputs(text, out);
-            break;
-        }
-        case 5:
-            main_rt_write_wstr_stream(stream, payload);
-            break;
-        case 6:
-            main_rt_write_u16_stream(stream, payload);
-            break;
-        case 7:
-            fputc((unsigned char)payload, out);
-            break;
-        default:
-            main_rt_fail("write: unknown dynamic tag");
-    }
-    return payload;
-}
+function<int64> rt_mmap(int64: size) {
+    inline__asm__(mov rax, 9
+                  mov rsi, rdi
+                  xor edi, edi
+                  mov rdx, 3
+                  mov r10, 0x22
+                  mov r8, -1
+                  xor r9d, r9d
+                  syscall
+                  leave
+                  ret);
+};
 
-__C__function<int64> main_rt_write(int64: tag, int64: payload, int64: toStderr) {
-    FILE *out = toStderr ? stderr : stdout;
-    return main_rt_write_stream((int64_t)(uintptr_t)out, tag, payload);
-}
+function<int64> rt_ioctl(int64: fd, int64: request, string*: argument) {
+    inline__asm__(mov rax, 16
+                  syscall
+                  leave
+                  ret);
+};
 
-__C__function<int64> main_rt_print(int64: tag, int64: payload) {
-    main_rt_write(tag, payload, 0);
-    fputc('\n', stdout);
-    main_rt_last_tag = tag;
-    return payload;
-}
+function<int64> rt_fork() {
+    inline__asm__(mov rax, 57
+                  syscall
+                  leave
+                  ret);
+};
 
-__C__function<int64> main_rt_eprint(int64: tag, int64: payload) {
-    main_rt_write(tag, payload, 1);
-    fputc('\n', stderr);
-    fflush(stderr);
-    main_rt_last_tag = tag;
-    return payload;
-}
+function<int64> rt_execve(string: path, string*: argv, string*: envp) {
+    inline__asm__(mov rax, 59
+                  syscall
+                  leave
+                  ret);
+};
 
-__C__function<string> main_rt_calloc(int64: count, int64: size) {
-    return (char *)calloc((size_t)count, (size_t)size);
-}
+function<int64> rt_pipe(string*: fds) {
+    inline__asm__(mov rax, 22
+                  syscall
+                  leave
+                  ret);
+};
 
-__C__function<bool> main_rt_is_null(string: pointer) {
-    return pointer == 0;
-}
+function<int64> rt_dup2(int64: fromFd, int64: toFd) {
+    inline__asm__(mov rax, 33
+                  syscall
+                  leave
+                  ret);
+};
 
-__C__function<void> main_rt_input(string*: buffer) {
-    char *target = (char *)buffer;
-    if (!target) main_rt_fail("input: null buffer");
-    fflush(stdout);
-    if (!fgets(target, 4096, stdin)) {
-        target[0] = '\0';
-        return;
-    }
-    size_t length = strlen(target);
-    while (length > 0 && (target[length - 1] == '\n' || target[length - 1] == '\r'))
-        target[--length] = '\0';
-}
+function<int64> rt_wait4(int64: pid, string*: statusBuffer, int64: options,
+                         int64: rusage) {
+    inline__asm__(mov rax, 61
+                  mov r10, rcx
+                  syscall
+                  leave
+                  ret);
+};
 
-__C__function<void> main_rt_getch(string*: buffer) {
-    char *target = (char *)buffer;
-    if (!target) main_rt_fail("getch: null buffer");
-    fflush(stdout);
-    if (isatty(STDIN_FILENO)) {
-        struct termios original;
-        if (tcgetattr(STDIN_FILENO, &original) == 0) {
-            struct termios raw = original;
-            raw.c_lflag &= ~(tcflag_t)(ICANON | ECHO);
-            raw.c_cc[VMIN] = 1;
-            raw.c_cc[VTIME] = 0;
-            if (tcsetattr(STDIN_FILENO, TCSANOW, &raw) == 0) {
-                int c = fgetc(stdin);
-                tcsetattr(STDIN_FILENO, TCSANOW, &original);
-                target[0] = (c == EOF) ? '\0' : (char)c;
-                return;
-            }
-        }
-    }
-    int c = fgetc(stdin);
-    target[0] = (c == EOF) ? '\0' : (char)c;
-}
-
-__C__function<int64> main_rt_strlen(string: text) {
-    if (!text) main_rt_fail("strlen: null string");
-    return (int64_t)strlen(text);
-}
-
-__C__function<string> main_rt_str_concat(string: a, string: b) {
-    if (!a || !b) main_rt_fail("string concatenation with a null string");
-    size_t lengthA = strlen(a);
-    size_t lengthB = strlen(b);
-    if (lengthA + lengthB + 1 > (size_t)PAPER_MAX_ALLOCATION)
-        main_rt_fail("string concatenation exceeds 64 MiB");
-    char *result = (char *)malloc(lengthA + lengthB + 1);
-    if (!result) main_rt_fail("string concatenation: out of memory");
-    memcpy(result, a, lengthA);
-    memcpy(result + lengthA, b, lengthB + 1);
-    return result;
-}
-
-__C__function<bool> main_rt_str_eq(string: a, string: b) {
-    if (a == b) return true;
-    if (!a || !b) return false;
-    return strcmp(a, b) == 0;
-}
-
-__C__function<bool> main_rt_wstr_eq(int64: a, int64: b) {
-    const uint32_t *left = (const uint32_t *)(uintptr_t)a;
-    const uint32_t *right = (const uint32_t *)(uintptr_t)b;
-    if (left == right) return true;
-    if (!left || !right) return false;
-    while (*left && *right) {
-        if (*left != *right) return false;
-        ++left;
-        ++right;
-    }
-    return *left == 0 && *right == 0;
-}
-
-__C__function<bool> main_rt_u16_eq(int64: a, int64: b) {
-    const uint16_t *left = (const uint16_t *)(uintptr_t)a;
-    const uint16_t *right = (const uint16_t *)(uintptr_t)b;
-    if (left == right) return true;
-    if (!left || !right) return false;
-    while (*left && *right) {
-        if (*left != *right) return false;
-        ++left;
-        ++right;
-    }
-    return *left == 0 && *right == 0;
-}
-
-__C__function<bool> main_rt_numeric_tag(int64: tag) {
-    return tag == 1 || tag == 2 || tag == 3 || tag == 7;
-}
-
-__C__function<double> main_rt_numeric_value(int64: tag, int64: payload) {
-    if (tag == 3) return main_rt_bits_to_double(payload);
-    return (double)payload;
-}
-
-__C__function<bool> main_rt_dyn_eq(int64: tagA, int64: payloadA, int64: tagB, int64: payloadB) {
-    if (main_rt_numeric_tag(tagA) && main_rt_numeric_tag(tagB))
-        return main_rt_numeric_value(tagA, payloadA) ==
-               main_rt_numeric_value(tagB, payloadB);
-    if (tagA != tagB) return false;
-    switch (tagA) {
-        case 4:
-            return main_rt_str_eq((char *)(uintptr_t)payloadA,
-                                  (char *)(uintptr_t)payloadB);
-        case 5:
-            return main_rt_wstr_eq(payloadA, payloadB);
-        case 6:
-            return main_rt_u16_eq(payloadA, payloadB);
-        default:
-            return payloadA == payloadB;
-    }
-}
-
-__C__function<int64> main_rt_dyn_truthy(int64: tag, int64: payload) {
-    switch (tag) {
-        case 1:
-        case 2:
-        case 7:
-            return payload != 0;
-        case 3:
-            return main_rt_bits_to_double(payload) != 0.0;
-        case 4:
-            return payload && ((const char *)(uintptr_t)payload)[0] != '\0';
-        case 5:
-            return payload && ((const uint32_t *)(uintptr_t)payload)[0] != 0;
-        case 6:
-            return payload && ((const uint16_t *)(uintptr_t)payload)[0] != 0;
-        default:
-            main_rt_fail("truthiness: unknown dynamic tag");
-            return 0;
-    }
-}
-
-__C__function<int64> main_rt_dyn_add(int64: tagA, int64: payloadA, int64: tagB, int64: payloadB) {
-    if (tagA == 4 && tagB == 4) {
-        char *joined = main_rt_str_concat((char *)(uintptr_t)payloadA,
-                                          (char *)(uintptr_t)payloadB);
-        main_rt_last_tag = 4;
-        return (int64_t)(uintptr_t)joined;
-    }
-    if (!main_rt_numeric_tag(tagA) || !main_rt_numeric_tag(tagB))
-        main_rt_fail("dynamic '+': expected two numbers or two strings");
-    if (tagA == 3 || tagB == 3) {
-        main_rt_last_tag = 3;
-        return main_rt_double_bits(main_rt_numeric_value(tagA, payloadA) +
-                                   main_rt_numeric_value(tagB, payloadB));
-    }
-    main_rt_last_tag = 2;
-    return payloadA + payloadB;
-}
-
-__C__function<int64> main_rt_dyn_sub(int64: tagA, int64: payloadA, int64: tagB, int64: payloadB) {
-    if (!main_rt_numeric_tag(tagA) || !main_rt_numeric_tag(tagB))
-        main_rt_fail("dynamic '-': expected numbers");
-    if (tagA == 3 || tagB == 3) {
-        main_rt_last_tag = 3;
-        return main_rt_double_bits(main_rt_numeric_value(tagA, payloadA) -
-                                   main_rt_numeric_value(tagB, payloadB));
-    }
-    main_rt_last_tag = 2;
-    return payloadA - payloadB;
-}
-
-__C__function<int64> main_rt_dyn_mul(int64: tagA, int64: payloadA, int64: tagB, int64: payloadB) {
-    if (!main_rt_numeric_tag(tagA) || !main_rt_numeric_tag(tagB))
-        main_rt_fail("dynamic '*': expected numbers");
-    if (tagA == 3 || tagB == 3) {
-        main_rt_last_tag = 3;
-        return main_rt_double_bits(main_rt_numeric_value(tagA, payloadA) *
-                                   main_rt_numeric_value(tagB, payloadB));
-    }
-    main_rt_last_tag = 2;
-    return payloadA * payloadB;
-}
-
-__C__function<int64> main_rt_dyn_div(int64: tagA, int64: payloadA, int64: tagB, int64: payloadB) {
-    if (!main_rt_numeric_tag(tagA) || !main_rt_numeric_tag(tagB))
-        main_rt_fail("dynamic '/': expected numbers");
-    if (tagA == 3 || tagB == 3) {
-        main_rt_last_tag = 3;
-        return main_rt_double_bits(main_rt_numeric_value(tagA, payloadA) /
-                                   main_rt_numeric_value(tagB, payloadB));
-    }
-    if (payloadB == 0) main_rt_fail("division by zero");
-    if (payloadA == INT64_MIN && payloadB == -1)
-        main_rt_fail("integer division overflow");
-    main_rt_last_tag = 2;
-    return payloadA / payloadB;
-}
-
-__C__function<int64> main_rt_dyn_mod(int64: tagA, int64: payloadA, int64: tagB, int64: payloadB) {
-    if (!main_rt_numeric_tag(tagA) || !main_rt_numeric_tag(tagB))
-        main_rt_fail("dynamic '%': expected numbers");
-    if (tagA == 3 || tagB == 3)
-        main_rt_fail("dynamic '%': modulo requires integer operands");
-    if (payloadB == 0) main_rt_fail("division by zero");
-    if (payloadA == INT64_MIN && payloadB == -1) {
-        main_rt_last_tag = 2;
-        return 0;
-    }
-    main_rt_last_tag = 2;
-    return payloadA % payloadB;
-}
-
-__C__function<int64> main_rt_dyn_neg(int64: tag, int64: payload) {
-    if (!main_rt_numeric_tag(tag))
-        main_rt_fail("dynamic unary '-': expected a number");
-    if (tag == 3) {
-        main_rt_last_tag = 3;
-        return main_rt_double_bits(-main_rt_bits_to_double(payload));
-    }
-    if (payload == INT64_MIN) {
-        main_rt_last_tag = 2;
-        return payload;
-    }
-    main_rt_last_tag = 2;
-    return -payload;
-}
-
-__C__function<int64> main_rt_dyn_cmp(int64: tagA, int64: payloadA, int64: tagB, int64: payloadB) {
-    if (main_rt_numeric_tag(tagA) && main_rt_numeric_tag(tagB)) {
-        double a = main_rt_numeric_value(tagA, payloadA);
-        double b = main_rt_numeric_value(tagB, payloadB);
-        if (a < b) return -1;
-        if (a > b) return 1;
-        return 0;
-    }
-    if (tagA == 4 && tagB == 4) {
-        int result = strcmp((const char *)(uintptr_t)payloadA,
-                            (const char *)(uintptr_t)payloadB);
-        return result < 0 ? -1 : (result > 0 ? 1 : 0);
-    }
-    if (tagA == 5 && tagB == 5) {
-        const uint32_t *a = (const uint32_t *)(uintptr_t)payloadA;
-        const uint32_t *b = (const uint32_t *)(uintptr_t)payloadB;
-        while (*a != 0 && *b != 0) {
-            if (*a < *b) return -1;
-            if (*a > *b) return 1;
-            ++a;
-            ++b;
-        }
-        if (*a == *b) return 0;
-        return *a != 0 ? 1 : -1;
-    }
-    if (tagA == 6 && tagB == 6) {
-        const uint16_t *a = (const uint16_t *)(uintptr_t)payloadA;
-        const uint16_t *b = (const uint16_t *)(uintptr_t)payloadB;
-        while (*a != 0 && *b != 0) {
-            if (*a < *b) return -1;
-            if (*a > *b) return 1;
-            ++a;
-            ++b;
-        }
-        if (*a == *b) return 0;
-        return *a != 0 ? 1 : -1;
-    }
-    main_rt_fail("dynamic comparison: incompatible types");
-    return 0;
-}
-
-__C__function<void> main_rt_dyn_fail(int64: expected, int64: got) {
-    fprintf(stderr,
-            "paper runtime error: dynamic cast failed "
-            "(expected tag %lld, got %lld)\n",
-            (long long)expected, (long long)got);
-    fflush(stderr);
-    exit(1);
-}
-
-__C__function<int64> main_rt_parse_int(string: text, int64: base) {
-    if (!text) main_rt_fail("parse_int: null string");
-    if (base != 0 && (base < 2 || base > 36))
-        main_rt_fail("parse_int: base must be 0 or between 2 and 36");
-    size_t length = strlen(text);
-    char *cleaned = (char *)malloc(length + 1);
-    if (!cleaned) main_rt_fail("parse_int: out of memory");
-    size_t out = 0;
-    for (size_t i = 0; i < length; ++i) {
-        if (text[i] != '_') cleaned[out++] = text[i];
-    }
-    cleaned[out] = '\0';
-    size_t begin = 0;
-    int negative = 0;
-    if (cleaned[begin] == '+' || cleaned[begin] == '-') {
-        negative = cleaned[begin] == '-';
-        ++begin;
-    }
-    int64_t effective = base;
-    int hasPrefix = 0;
-    if (cleaned[begin] == '0' && (cleaned[begin + 1] == 'x' || cleaned[begin + 1] == 'X')) {
-        if (base != 0 && base != 16)
-            main_rt_fail("parse_int: 0x prefix does not match the requested base");
-        effective = 16;
-        hasPrefix = 1;
-        begin += 2;
-    } else if (cleaned[begin] == '0' && (cleaned[begin + 1] == 'b' || cleaned[begin + 1] == 'B')) {
-        if (base != 0 && base != 2)
-            main_rt_fail("parse_int: 0b prefix does not match the requested base");
-        effective = 2;
-        hasPrefix = 1;
-        begin += 2;
-    } else if (effective == 0) {
-        effective = 10;
-    }
-    const char *digits = cleaned + begin;
-    if (*digits == '\0')
-        main_rt_fail(hasPrefix ? "parse_int: prefix has no digits"
-                               : "parse_int: empty string");
-    for (const char *cursor = digits; *cursor; ++cursor) {
-        int digit = -1;
-        if (*cursor >= '0' && *cursor <= '9') digit = *cursor - '0';
-        else if (*cursor >= 'a' && *cursor <= 'z') digit = *cursor - 'a' + 10;
-        else if (*cursor >= 'A' && *cursor <= 'Z') digit = *cursor - 'A' + 10;
-        if (digit < 0 || digit >= effective) main_rt_fail("parse_int: invalid digit");
-    }
-    char *parser = (char *)malloc(strlen(digits) + 2);
-    if (!parser) main_rt_fail("parse_int: out of memory");
-    size_t written = 0;
-    if (negative) parser[written++] = '-';
-    strcpy(parser + written, digits);
-    errno = 0;
-    char *end = 0;
-    long long value = strtoll(parser, &end, (int)effective);
-    if (end == parser || *end != '\0') main_rt_fail("parse_int: malformed integer");
-    if (errno == ERANGE) main_rt_fail("parse_int: integer overflows 64 bits");
-    free(cleaned);
-    free(parser);
-    return (int64_t)value;
-}
-
-__C__function<int64> main_rt_parse_float(string: text) {
-    if (!text) main_rt_fail("parse_float: null string");
-    size_t length = strlen(text);
-    char *cleaned = (char *)malloc(length + 1);
-    if (!cleaned) main_rt_fail("parse_float: out of memory");
-    size_t out = 0;
-    for (size_t i = 0; i < length; ++i) {
-        if (text[i] != '_') cleaned[out++] = text[i];
-    }
-    cleaned[out] = '\0';
-    if (out == 0) main_rt_fail("parse_float: empty string");
-    errno = 0;
-    char *end = 0;
-    double value = strtod(cleaned, &end);
-    if (end == cleaned || *end != '\0')
-        main_rt_fail("parse_float: malformed floating-point number");
-    if (errno == ERANGE) main_rt_fail("parse_float: floating-point value out of range");
-    free(cleaned);
-    return main_rt_double_bits(value);
-}
-
-__C__function<int64> main_rt_sys_run(string: command) {
-    if (!command) main_rt_fail("sys.run: null command");
-    int status = system(command);
-    if (status == -1) return -1;
-    if (WIFEXITED(status)) return WEXITSTATUS(status);
-    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
-    return status;
-}
-
-__C__function<int64> main_rt_sys_run_capture(string: command, int64: data) {
-    if (!command) main_rt_fail("sys.run_capture: null command");
-    PaperRtBytes *bytes = (PaperRtBytes *)(uintptr_t)data;
-    if (!bytes) main_rt_fail("sys.run_capture: null bytes handle");
-    bytes->length = 0;
-    size_t length = strlen(command);
-    char *wrapped = (char *)malloc(length + 10);
-    if (!wrapped) main_rt_fail("sys.run_capture: out of memory");
-    strcpy(wrapped, "( ");
-    strcpy(wrapped + 2, command);
-    strcpy(wrapped + 2 + length, " ) 2>&1");
-    FILE *pipe = popen(wrapped, "r");
-    if (!pipe) main_rt_fail("sys.run_capture: cannot start command");
-    char buffer[4096];
-    size_t count;
-    while ((count = fread(buffer, 1, sizeof(buffer), pipe)) > 0) {
-        if (bytes->length > PAPER_MAX_ALLOCATION - (int64_t)count)
-            main_rt_fail("bytes is too large");
-        int64_t needed = bytes->length + (int64_t)count;
-        if (needed > bytes->capacity) {
-            int64_t capacity = bytes->capacity ? bytes->capacity : 8;
-            while (capacity < needed) {
-                if (capacity > PAPER_MAX_ALLOCATION / 2) {
-                    capacity = PAPER_MAX_ALLOCATION;
-                    break;
-                }
-                capacity *= 2;
-            }
-            unsigned char *grown = (unsigned char *)realloc(bytes->data, (size_t)capacity);
-            if (!grown) main_rt_fail("bytes: out of memory");
-            bytes->data = grown;
-            bytes->capacity = capacity;
-        }
-        memcpy(bytes->data + bytes->length, buffer, count);
-        bytes->length += (int64_t)count;
-    }
-    int status = pclose(pipe);
-    free(wrapped);
-    if (status == -1) main_rt_fail("sys.run_capture: cannot collect exit status");
-    if (WIFEXITED(status)) return WEXITSTATUS(status);
-    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
-    return status;
-}
-
-__C__function<string> main_rt_sys_env(string: name) {
-    if (!name) main_rt_fail("sys.env: null name");
-    const char *value = getenv(name);
-    static char empty[] = "";
-    return (char *)(value ? value : empty);
-}
-
-__C__function<int64> main_rt_bytes_reserve(int64: handle, int64: needed) {
-    PaperRtBytes *bytes = (PaperRtBytes *)(uintptr_t)handle;
-    if (!bytes) main_rt_fail("bytes: null handle");
-    if (needed <= bytes->capacity) return handle;
-    if (needed < 0 || needed > PAPER_MAX_ALLOCATION)
-        main_rt_fail("bytes is too large");
-    int64_t capacity = bytes->capacity ? bytes->capacity : 8;
-    while (capacity < needed) {
-        if (capacity > PAPER_MAX_ALLOCATION / 2) {
-            capacity = PAPER_MAX_ALLOCATION;
-            break;
-        }
-        capacity *= 2;
-    }
-    unsigned char *grown = (unsigned char *)realloc(bytes->data, (size_t)capacity);
-    if (!grown) main_rt_fail("bytes: out of memory");
-    bytes->data = grown;
-    bytes->capacity = capacity;
-    return handle;
-}
-
-__C__function<int64> main_rt_bytes_alloc(int64: length) {
-    if (length < 0 || length > PAPER_MAX_ALLOCATION)
-        main_rt_fail("bytes: size must be between 0 and 67108864 bytes");
-    PaperRtBytes *bytes = (PaperRtBytes *)calloc(1, sizeof(PaperRtBytes));
-    if (!bytes) main_rt_fail("bytes: out of memory");
-    bytes->length = length;
-    bytes->capacity = length > 0 ? length : 8;
-    bytes->data = (unsigned char *)calloc(1, (size_t)bytes->capacity);
-    if (!bytes->data) main_rt_fail("bytes: out of memory");
-    return (int64_t)(uintptr_t)bytes;
-}
-
-__C__function<int64> main_rt_bytes_from_string(string: text) {
-    if (!text) main_rt_fail("bytes_from_string: null string");
-    int64_t length = (int64_t)strlen(text);
-    int64_t handle = main_rt_bytes_alloc(length);
-    PaperRtBytes *bytes = (PaperRtBytes *)(uintptr_t)handle;
-    memcpy(bytes->data, text, (size_t)length);
-    return handle;
-}
-
-__C__function<int64> main_rt_bytes_at(int64: handle, int64: index) {
-    PaperRtBytes *bytes = (PaperRtBytes *)(uintptr_t)handle;
-    if (!bytes) main_rt_fail("bytes: null handle");
-    if (index < 0 || index >= bytes->length) main_rt_fail("bytes: index out of range");
-    return (int64_t)(uintptr_t)(bytes->data + index);
-}
-
-__C__function<int64> main_rt_bytes_extend(int64: handle, int64: index) {
-    PaperRtBytes *bytes = (PaperRtBytes *)(uintptr_t)handle;
-    if (!bytes) main_rt_fail("bytes: null handle");
-    if (index < 0 || index >= PAPER_MAX_ALLOCATION)
-        main_rt_fail("bytes: index out of range");
-    main_rt_bytes_reserve(handle, index + 1);
-    if (index >= bytes->length) {
-        memset(bytes->data + bytes->length, 0, (size_t)(index + 1 - bytes->length));
-        bytes->length = index + 1;
-    }
-    return (int64_t)(uintptr_t)(bytes->data + index);
-}
-
-__C__function<int64> main_rt_bytes_length(int64: handle) {
-    PaperRtBytes *bytes = (PaperRtBytes *)(uintptr_t)handle;
-    return bytes ? bytes->length : 0;
-}
-
-__C__function<int64> main_rt_bytes_append_raw(int64: handle, string: source, int64: count) {
-    PaperRtBytes *bytes = (PaperRtBytes *)(uintptr_t)handle;
-    if (!bytes) main_rt_fail("bytes: null handle");
-    if (count <= 0) return handle;
-    if (bytes->length > PAPER_MAX_ALLOCATION - count)
-        main_rt_fail("bytes is too large");
-    main_rt_bytes_reserve(handle, bytes->length + count);
-    memcpy(bytes->data + bytes->length, source, (size_t)count);
-    bytes->length += count;
-    return handle;
-}
-
-__C__function<int64> main_rt_bytes_append_char(int64: handle, int64: value) {
-    unsigned char byte = (unsigned char)value;
-    return main_rt_bytes_append_raw(handle, (char *)&byte, 1);
-}
-
-__C__function<int64> main_rt_bytes_append_string(int64: handle, string: text) {
-    if (!text) main_rt_fail("bytes.append_string: null string");
-    return main_rt_bytes_append_raw(handle, text, (int64_t)strlen(text));
-}
-
-__C__function<int64> main_rt_bytes_append_bytes(int64: handle, int64: otherHandle) {
-    PaperRtBytes *bytes = (PaperRtBytes *)(uintptr_t)handle;
-    PaperRtBytes *other = (PaperRtBytes *)(uintptr_t)otherHandle;
-    if (!bytes || !other) main_rt_fail("bytes: null handle");
-    int64_t count = other->length;
-    if (count <= 0) return handle;
-    int64_t offset = other == bytes ? (int64_t)(other->data - bytes->data) : 0;
-    if (bytes->length > PAPER_MAX_ALLOCATION - count)
-        main_rt_fail("bytes is too large");
-    main_rt_bytes_reserve(handle, bytes->length + count);
-    const unsigned char *source =
-        other == bytes ? bytes->data + offset : other->data;
-    memcpy(bytes->data + bytes->length, source, (size_t)count);
-    bytes->length += count;
-    return handle;
-}
-
-__C__function<int64> main_rt_bytes_append_int(int64: handle, int64: value, int64: base) {
-    char text[32];
-    if (base == 10)
-        snprintf(text, sizeof(text), "%lld", (long long)value);
-    else if (base == 16)
-        snprintf(text, sizeof(text), "%llx", (unsigned long long)value);
-    else
-        main_rt_fail("bytes.append_int: base must be 10 or 16");
-    return main_rt_bytes_append_raw(handle, text, (int64_t)strlen(text));
-}
-
-__C__function<string> main_rt_bytes_to_string(int64: handle) {
-    PaperRtBytes *bytes = (PaperRtBytes *)(uintptr_t)handle;
-    if (!bytes) main_rt_fail("bytes: null handle");
-    char *text = (char *)malloc((size_t)bytes->length + 1);
-    if (!text) main_rt_fail("bytes.to_string: out of memory");
-    if (bytes->length > 0) memcpy(text, bytes->data, (size_t)bytes->length);
-    text[bytes->length] = '\0';
-    return text;
-}
-
-__C__function<bool> main_rt_bytes_equals(int64: handle, string: text) {
-    PaperRtBytes *bytes = (PaperRtBytes *)(uintptr_t)handle;
-    if (!bytes) main_rt_fail("bytes: null handle");
-    if (!text) main_rt_fail("bytes.equals: null string");
-    size_t length = strlen(text);
-    if ((int64_t)length != bytes->length) return false;
-    return memcmp(bytes->data, text, length) == 0;
-}
+function<void> rt_exit(int64: code) {
+    inline__asm__(mov rax, 60
+                  syscall);
+};
 
 // ---------------------------------------------------------------------------
-// Runtime symbols. The Paper signatures mirror the C++ runtime's exact ABI.
-// Dynamic-returning helpers are `void` shims: the incoming tag/payload are
-// already in the argument registers, the C helper leaves the payload in rax,
-// and the shim moves the tag back into rax for the two-word dynamic return.
+// Raw memory. Pointers are just addresses; Paper keeps them in int64 locals and
+// casts to string* at the call boundary.
 // ---------------------------------------------------------------------------
 
-function<void> print(int64: tag, int64: payload) {
-    inline__asm__(call main_rt_print
-                  mov rdx, rax
-                  mov rax, qword ptr [rip+main_rt_last_tag]);
+function<int64> rt_load8(string*: pointer, int64: offset) {
+    inline__asm__(mov rax, qword ptr [rdi+rsi]
+                  leave
+                  ret);
 };
 
-function<void> eprint(int64: tag, int64: payload) {
-    inline__asm__(call main_rt_eprint
-                  mov rdx, rax
-                  mov rax, qword ptr [rip+main_rt_last_tag]);
+function<void> rt_store8(string*: pointer, int64: offset, int64: value) {
+    inline__asm__(mov qword ptr [rdi+rsi], rdx
+                  leave
+                  ret);
 };
 
-function<string> alloc(int64: bytes) {
-    if (bytes <= 0 || bytes > 67108864) {
-        main_rt_fail("alloc: size must be between 1 and 67108864 bytes");
-    }
-    string memory = main_rt_calloc(1, bytes);
-    if (main_rt_is_null(memory)) {
-        main_rt_fail("alloc: out of memory");
-    }
-    return memory;
+function<int64> rt_load4u(string*: pointer, int64: offset) {
+    inline__asm__(mov eax, dword ptr [rdi+rsi]
+                  leave
+                  ret);
 };
 
-function<void> input(string*: buffer) {
-    main_rt_input(buffer);
+function<int64> rt_load4s(string*: pointer, int64: offset) {
+    inline__asm__(movsxd rax, dword ptr [rdi+rsi]
+                  leave
+                  ret);
 };
 
-function<void> getch(string*: buffer) {
-    main_rt_getch(buffer);
+function<int64> rt_load2u(string*: pointer, int64: offset) {
+    inline__asm__(movzx eax, word ptr [rdi+rsi]
+                  leave
+                  ret);
 };
+
+function<int64> rt_load1u(string*: pointer, int64: offset) {
+    inline__asm__(movzx eax, byte ptr [rdi+rsi]
+                  leave
+                  ret);
+};
+
+function<int64> rt_load1s(string*: pointer, int64: offset) {
+    inline__asm__(movsx rax, byte ptr [rdi+rsi]
+                  leave
+                  ret);
+};
+
+function<void> rt_store1(string*: pointer, int64: offset, int64: value) {
+    inline__asm__(mov byte ptr [rdi+rsi], dl
+                  leave
+                  ret);
+};
+
+function<void> rt_store2(string*: pointer, int64: offset, int64: value) {
+    inline__asm__(mov word ptr [rdi+rsi], dx
+                  leave
+                  ret);
+};
+
+function<void> rt_store4(string*: pointer, int64: offset, int64: value) {
+    inline__asm__(mov dword ptr [rdi+rsi], edx
+                  leave
+                  ret);
+};
+
+function<void> rt_copy(string*: destination, string*: source, int64: count) {
+    inline__asm__(mov rcx, rdx
+                  rep movsb
+                  leave
+                  ret);
+};
+
+function<void> rt_zero(string*: destination, int64: count) {
+    inline__asm__(mov rcx, rsi
+                  xor eax, eax
+                  rep stosb
+                  leave
+                  ret);
+};
+
+function<int64> rt_to_int(string*: pointer) {
+    inline__asm__(mov rax, rdi
+                  leave
+                  ret);
+};
+
+function<int64> rt_load_byte(string*: pointer, int64: offset) {
+    return rt_load1u(pointer, offset);
+};
+
+function<string> rt_as_string(int64: pointer) {
+    inline__asm__(mov rax, rdi
+                  leave
+                  ret);
+};
+
+// ---------------------------------------------------------------------------
+// Allocation. mmap gives zeroed pages and never fails with partial storage; we
+// never free (the runtime has no GC and the C++ runtime does not either).
+// ---------------------------------------------------------------------------
+
+function<void> rt_fail(string: message) {
+    rt_write(2, "paper runtime error: ", 21);
+    rt_write(2, message, strlen(message));
+    rt_write(2, "\n", 1);
+    rt_exit(1);
+};
+
+function<int64> rt_alloc(int64: size) {
+    if (size <= 0) size = 1;
+    int64 pointer = rt_mmap(size);
+    if (pointer < 0) rt_fail("out of memory");
+    return pointer;
+};
+
+function<string> rt_make_string(int64: length) {
+    int64 pointer = rt_alloc(length + 1);
+    rt_store1(string*: pointer, length, 0);
+    return rt_as_string(pointer);
+};
+
+// ---------------------------------------------------------------------------
+// Strings.
+// ---------------------------------------------------------------------------
 
 function<int64> strlen(string: text) {
-    return main_rt_strlen(text);
+    if (int64: (string*: text) == 0) rt_fail("strlen: null string");
+    int64 length = 0;
+    while (true) {
+        int byte = rt_load1u(string*: text, length);
+        if (byte == 0) break;
+        length += 1;
+    };
+    return length;
+};
+
+function<int64> str_compare(string: a, string: b) {
+    int64 lengthA = strlen(a);
+    int64 lengthB = strlen(b);
+    int64 index = 0;
+    while (index < lengthA && index < lengthB) {
+        int left = rt_load1u(string*: a, index);
+        int right = rt_load1u(string*: b, index);
+        if (left < right) return -1;
+        if (left > right) return 1;
+        index += 1;
+    };
+    if (lengthA < lengthB) return -1;
+    if (lengthA > lengthB) return 1;
+    return 0;
 };
 
 function<string> str_concat(string: a, string: b) {
-    return main_rt_str_concat(a, b);
+    if (int64: (string*: a) == 0 || int64: (string*: b) == 0)
+        rt_fail("string concatenation with a null string");
+    int64 lengthA = strlen(a);
+    int64 lengthB = strlen(b);
+    if (lengthA + lengthB + 1 > 67108864)
+        rt_fail("string concatenation exceeds 64 MiB");
+    int64 pointer = rt_alloc(lengthA + lengthB + 1);
+    rt_copy(string*: pointer, string*: a, lengthA);
+    rt_copy(string*: (pointer + lengthA), string*: b, lengthB + 1);
+    return rt_as_string(pointer);
 };
 
 function<bool> str_eq(string: a, string: b) {
-    return main_rt_str_eq(a, b);
+    if (int64: (string*: a) == int64: (string*: b)) return true;
+    if (int64: (string*: a) == 0 || int64: (string*: b) == 0) return false;
+    return str_compare(a, b) == 0;
 };
 
 function<bool> wstr_eq(int64: a, int64: b) {
-    return main_rt_wstr_eq(a, b);
+    if (a == b) return true;
+    if (a == 0 || b == 0) return false;
+    int64 index = 0;
+    while (true) {
+        int64 left = rt_load4u(string*: a, index * 4);
+        int64 right = rt_load4u(string*: b, index * 4);
+        if (left != right) return false;
+        if (left == 0) return true;
+        index += 1;
+    };
+    return false;
 };
 
 function<bool> u16_eq(int64: a, int64: b) {
-    return main_rt_u16_eq(a, b);
+    if (a == b) return true;
+    if (a == 0 || b == 0) return false;
+    int64 index = 0;
+    while (true) {
+        int64 left = rt_load2u(string*: a, index * 2);
+        int64 right = rt_load2u(string*: b, index * 2);
+        if (left != right) return false;
+        if (left == 0) return true;
+        index += 1;
+    };
+    return false;
+};
+
+// ---------------------------------------------------------------------------
+// Number formatting.
+// ---------------------------------------------------------------------------
+
+function<int64> digits_int(int64: value, string*: buffer) {
+    int64 negative = 0;
+    if (value < 0) {
+        negative = 1;
+        value = -value;
+    }
+    int64 start = 0;
+    if (value == 0) {
+        rt_store1(buffer, 0, 48);
+        if (negative == 1) {
+            if (start == 0) rt_store1(buffer, 1, 0);
+        }
+        return 1;
+    }
+    int64 temporary = value;
+    int64 count = 0;
+    while (temporary > 0) {
+        int64 digit = temporary % 10;
+        rt_store1(buffer, count, 48 + digit);
+        temporary = temporary / 10;
+        count += 1;
+    };
+    // Reverse in place.
+    int64 left = 0;
+    int64 right = count - 1;
+    while (left < right) {
+        int64 tmp = rt_load1u(buffer, left);
+        rt_store1(buffer, left, rt_load1u(buffer, right));
+        rt_store1(buffer, right, tmp);
+        left += 1;
+        right -= 1;
+    };
+    if (negative == 1) {
+        int64 index = count;
+        while (index > 0) {
+            rt_store1(buffer, index, rt_load1u(buffer, index - 1));
+            index -= 1;
+        };
+        rt_store1(buffer, 0, 45);
+        count += 1;
+    }
+    return count;
+};
+
+function<string> format_int(int64: value) {
+    int64 buffer = rt_alloc(32);
+    // Work with a negative magnitude so INT64_MIN does not overflow.
+    int64 negative = 0;
+    if (value < 0) negative = 1;
+    int64 temporary = value;
+    int64 count = 0;
+    if (temporary == 0) {
+        rt_store1(string*: buffer, 0, 48);
+        count = 1;
+    } else {
+        while (temporary != 0) {
+            int64 digit = temporary % 10;
+            if (digit < 0) digit = -digit;
+            rt_store1(string*: buffer, count, 48 + digit);
+            temporary = temporary / 10;
+            count += 1;
+        };
+    }
+    int64 total = count;
+    if (negative == 1) total += 1;
+    int64 out = rt_alloc(total + 1);
+    int64 write = 0;
+    if (negative == 1) {
+        rt_store1(string*: out, write, 45);
+        write += 1;
+    }
+    int64 index = count - 1;
+    while (index >= 0) {
+        rt_store1(string*: out, write, rt_load1u(string*: buffer, index));
+        write += 1;
+        index -= 1;
+    };
+    rt_store1(string*: out, total, 0);
+    return rt_as_string(out);
+};
+
+function<string> format_hex(int64: value) {
+    int64 out = rt_alloc(24);
+    int64 count = 16;
+    int64 started = 0;
+    int64 write = 0;
+    int64 index = 0;
+    while (index < 16) {
+        int64 shift = 60 - index * 4;
+        int64 digit = (value >> shift) & 15;
+        if (digit != 0) started = 1;
+        if (started == 1) {
+            if (digit < 10) rt_store1(string*: out, write, 48 + digit);
+            else rt_store1(string*: out, write, 87 + digit);
+            write += 1;
+        }
+        index += 1;
+    };
+    if (write == 0) {
+        rt_store1(string*: out, 0, 48);
+        write = 1;
+    }
+    rt_store1(string*: out, write, 0);
+    return rt_as_string(out);
+};
+
+// %g-compatible formatting for the values the language can produce.
+// Six significant digits, trailing zeros stripped, exponent form outside
+// [-4, 6). The algorithm uses double comparisons only; no libc is involved.
+function<double> double_from_bits(int64: bits) {
+    inline__asm__(movq xmm0, rdi
+                  leave
+                  ret);
+};
+
+function<int64> double_bits(double: value) {
+    inline__asm__(mov rax, rdi
+                  leave
+                  ret);
+};
+
+function<string> format_g(int64: bits) {
+    int64 sign = 0;
+    if (bits < 0) sign = 1;
+    int64 exponentField = (bits >> 52) & 0x7FF;
+    int64 mantissaField = bits & 0xFFFFFFFFFFFFF;
+    if (exponentField == 0x7FF) {
+        if (mantissaField == 0) {
+            if (sign == 1) return "-inf";
+            return "inf";
+        }
+        return "nan";
+    }
+    double value = double_from_bits(bits);
+    if (value == 0.0) {
+        if (sign == 1) return "-0";
+        return "0";
+    }
+    string out = "";
+    if (sign == 1) {
+        value = -value;
+        out = "-";
+    }
+    int64 exponent = 0;
+    while (value >= 10.0) {
+        value = value / 10.0;
+        exponent += 1;
+        if (exponent > 400) break;
+    };
+    while (value < 1.0) {
+        value = value * 10.0;
+        exponent -= 1;
+        if (exponent < -400) break;
+    };
+    int64 digits = int64: (value * 100000.0 + 0.5);
+    if (digits >= 1000000) {
+        digits = digits / 10;
+        exponent += 1;
+    }
+    if (digits < 100000) {
+        // Guard against a rare under-round; pad the six-digit form.
+        digits = 100000;
+    }
+    int64 buffer = rt_alloc(32);
+    int64 index = 0;
+    while (index < 6) {
+        int64 divisor = 1;
+        int64 remaining = 5 - index;
+        while (remaining > 0) {
+            divisor = divisor * 10;
+            remaining -= 1;
+        };
+        int64 digit = (digits / divisor) % 10;
+        rt_store1(string*: buffer, index, 48 + digit);
+        index += 1;
+    };
+    int64 length = 6;
+    while (length > 1 && rt_load1u(string*: buffer, length - 1) == 48) length -= 1;
+
+    int useExponent = 0;
+    if (exponent < -4) useExponent = 1;
+    if (exponent >= 6) useExponent = 1;
+
+    if (useExponent == 1) {
+        out = out + u_char_text(rt_load1u(string*: buffer, 0));
+        if (length > 1) {
+            out = out + ".";
+            index = 1;
+            while (index < length) {
+                out = out + u_char_text(rt_load1u(string*: buffer, index));
+                index += 1;
+            };
+        }
+        out = out + "e";
+        if (exponent < 0) out = out + "-";
+        else out = out + "+";
+        int64 magnitude = exponent;
+        if (magnitude < 0) magnitude = -magnitude;
+        if (magnitude < 10) out = out + "0";
+        out = out + format_int(magnitude);
+        return out;
+    }
+
+    if (exponent >= 0) {
+        int64 integerDigits = exponent + 1;
+        index = 0;
+        while (index < integerDigits) {
+            if (index < length) out = out + u_char_text(rt_load1u(string*: buffer, index));
+            else out = out + "0";
+            index += 1;
+        };
+        if (length > integerDigits) {
+            out = out + ".";
+            index = integerDigits;
+            while (index < length) {
+                out = out + u_char_text(rt_load1u(string*: buffer, index));
+                index += 1;
+            };
+        }
+        return out;
+    }
+
+    out = out + "0.";
+    int64 zeros = -exponent - 1;
+    while (zeros > 0) {
+        out = out + "0";
+        zeros -= 1;
+    };
+    index = 0;
+    while (index < length) {
+        out = out + u_char_text(rt_load1u(string*: buffer, index));
+        index += 1;
+    };
+    return out;
+};
+
+function<string> u_char_text(int: code) {
+    int64 buffer = rt_alloc(2);
+    rt_store1(string*: buffer, 0, code);
+    rt_store1(string*: buffer, 1, 0);
+    return rt_as_string(buffer);
+};
+
+// ---------------------------------------------------------------------------
+// Dynamic values.
+// ---------------------------------------------------------------------------
+
+function<bool> numeric_tag(int64: tag) {
+    return tag == 1 || tag == 2 || tag == 3 || tag == 7;
+};
+
+function<double> numeric_value(int64: tag, int64: payload) {
+    if (tag == 3) return double_from_bits(payload);
+    return double: payload;
+};
+
+function<void> write_cp(int64: fd, int64: cp) {
+    if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) cp = 0xFFFD;
+    int64 buffer = rt_alloc(4);
+    if (cp <= 0x7F) {
+        rt_store1(string*: buffer, 0, cp);
+        rt_write(fd, string*: buffer, 1);
+    } else if (cp <= 0x7FF) {
+        rt_store1(string*: buffer, 0, 0xC0 | (cp >> 6));
+        rt_store1(string*: buffer, 1, 0x80 | (cp & 0x3F));
+        rt_write(fd, string*: buffer, 2);
+    } else if (cp <= 0xFFFF) {
+        rt_store1(string*: buffer, 0, 0xE0 | (cp >> 12));
+        rt_store1(string*: buffer, 1, 0x80 | ((cp >> 6) & 0x3F));
+        rt_store1(string*: buffer, 2, 0x80 | (cp & 0x3F));
+        rt_write(fd, string*: buffer, 3);
+    } else {
+        rt_store1(string*: buffer, 0, 0xF0 | (cp >> 18));
+        rt_store1(string*: buffer, 1, 0x80 | ((cp >> 12) & 0x3F));
+        rt_store1(string*: buffer, 2, 0x80 | ((cp >> 6) & 0x3F));
+        rt_store1(string*: buffer, 3, 0x80 | (cp & 0x3F));
+        rt_write(fd, string*: buffer, 4);
+    };
+};
+
+function<void> write_cstring(int64: fd, string: text) {
+    if (int64: string*: text == 0) return;
+    rt_write(fd, text, strlen(text));
+};
+
+function<void> write_wide(int64: fd, int64: pointer) {
+    if (pointer == 0) return;
+    int64 index = 0;
+    while (true) {
+        int64 cp = rt_load4u(string*: pointer, index * 4);
+        if (cp == 0) break;
+        write_cp(fd, cp);
+        index += 1;
+    };
+};
+
+function<void> write_u16(int64: fd, int64: pointer) {
+    if (pointer == 0) return;
+    int64 index = 0;
+    while (true) {
+        int64 cp = rt_load2u(string*: pointer, index * 2);
+        if (cp == 0) break;
+        if (cp >= 0xD800 && cp <= 0xDBFF) {
+            int64 next = rt_load2u(string*: pointer, (index + 1) * 2);
+            if (next >= 0xDC00 && next <= 0xDFFF) {
+                cp = 0x10000 + ((cp - 0xD800) << 10) + (next - 0xDC00);
+                index += 1;
+            } else {
+                cp = 0xFFFD;
+            }
+        } else if (cp >= 0xD800 && cp <= 0xDFFF) {
+            cp = 0xFFFD;
+        }
+        write_cp(fd, cp);
+        index += 1;
+    };
+};
+
+function<void> rt_write_dynamic_fd(int64: fd, int64: tag, int64: payload) {
+    if (tag == 1) {
+        if (payload != 0) write_cstring(fd, "true");
+        else write_cstring(fd, "false");
+    } else if (tag == 2) {
+        write_cstring(fd, format_int(payload));
+    } else if (tag == 3) {
+        write_cstring(fd, format_g(payload));
+    } else if (tag == 4) {
+        if (payload == 0) write_cstring(fd, "");
+        else write_cstring(fd, rt_as_string(payload));
+    } else if (tag == 5) {
+        write_wide(fd, payload);
+    } else if (tag == 6) {
+        write_u16(fd, payload);
+    } else if (tag == 7) {
+        int64 buffer = rt_alloc(1);
+        rt_store1(string*: buffer, 0, payload & 0xFF);
+        rt_write(fd, string*: buffer, 1);
+    } else {
+        rt_fail("write: unknown dynamic tag");
+    }
+};
+
+function<void> return_dynamic(int64: tag, int64: payload) {
+    inline__asm__(mov rax, rdi
+                  mov rdx, rsi
+                  leave
+                  ret);
+};
+
+function<void> print(int64: tag, int64: payload) {
+    rt_write_dynamic_fd(1, tag, payload);
+    rt_write(1, "\n", 1);
+    return_dynamic(tag, payload);
+};
+
+function<void> eprint(int64: tag, int64: payload) {
+    rt_write_dynamic_fd(2, tag, payload);
+    rt_write(2, "\n", 1);
+    return_dynamic(tag, payload);
 };
 
 function<bool> dyn_eq(int64: tagA, int64: payloadA, int64: tagB, int64: payloadB) {
-    return main_rt_dyn_eq(tagA, payloadA, tagB, payloadB);
+    if (numeric_tag(tagA) == true && numeric_tag(tagB) == true)
+        return numeric_value(tagA, payloadA) == numeric_value(tagB, payloadB);
+    if (tagA != tagB) return false;
+    if (tagA == 4) return str_eq(rt_as_string(payloadA), rt_as_string(payloadB));
+    if (tagA == 5) return wstr_eq(payloadA, payloadB);
+    if (tagA == 6) return u16_eq(payloadA, payloadB);
+    return payloadA == payloadB;
 };
 
 function<int64> dyn_truthy(int64: tag, int64: payload) {
-    return main_rt_dyn_truthy(tag, payload);
+    if (tag == 1 || tag == 2 || tag == 7) {
+        if (payload != 0) return 1;
+        return 0;
+    }
+    if (tag == 3) {
+        if (double_from_bits(payload) != 0.0) return 1;
+        return 0;
+    }
+    if (tag == 4) {
+        if (payload != 0 && rt_load1u(string*: payload, 0) != 0) return 1;
+        return 0;
+    }
+    if (tag == 5) {
+        if (payload != 0 && rt_load4u(string*: payload, 0) != 0) return 1;
+        return 0;
+    }
+    if (tag == 6) {
+        if (payload != 0 && rt_load2u(string*: payload, 0) != 0) return 1;
+        return 0;
+    }
+    rt_fail("truthiness: unknown dynamic tag");
+    return 0;
 };
 
 function<int64> dyn_cmp(int64: tagA, int64: payloadA, int64: tagB, int64: payloadB) {
-    return main_rt_dyn_cmp(tagA, payloadA, tagB, payloadB);
-};
-
-function<void> divzero() {
-    main_rt_fail("division by zero");
-};
-
-function<void> missing_return() {
-    main_rt_fail("function reached the end of its body without returning a value");
-};
-
-function<void> dyn_fail(int64: expected, int64: got) {
-    main_rt_dyn_fail(expected, got);
+    if (numeric_tag(tagA) == true && numeric_tag(tagB) == true) {
+        double left = numeric_value(tagA, payloadA);
+        double right = numeric_value(tagB, payloadB);
+        if (left < right) return -1;
+        if (left > right) return 1;
+        return 0;
+    }
+    if (tagA == 4 && tagB == 4) return str_compare(rt_as_string(payloadA), rt_as_string(payloadB));
+    if (tagA == 5 && tagB == 5) {
+        int64 index = 0;
+        while (true) {
+            int64 left = rt_load4u(string*: payloadA, index * 4);
+            int64 right = rt_load4u(string*: payloadB, index * 4);
+            if (left != right) {
+                if (left < right) return -1;
+                return 1;
+            }
+            if (left == 0) return 0;
+            index += 1;
+        };
+    }
+    if (tagA == 6 && tagB == 6) {
+        int64 index = 0;
+        while (true) {
+            int64 left = rt_load2u(string*: payloadA, index * 2);
+            int64 right = rt_load2u(string*: payloadB, index * 2);
+            if (left != right) {
+                if (left < right) return -1;
+                return 1;
+            }
+            if (left == 0) return 0;
+            index += 1;
+        };
+    }
+    rt_fail("dynamic comparison: incompatible types");
+    return 0;
 };
 
 function<void> dyn_add(int64: tagA, int64: payloadA, int64: tagB, int64: payloadB) {
-    inline__asm__(call main_rt_dyn_add
-                  mov rdx, rax
-                  mov rax, qword ptr [rip+main_rt_last_tag]);
+    if (tagA == 4 && tagB == 4) {
+        int64 joined = rt_to_int(string*: str_concat(rt_as_string(payloadA), rt_as_string(payloadB)));
+        return_dynamic(4, joined);
+        return;
+    }
+    if (numeric_tag(tagA) == false || numeric_tag(tagB) == false)
+        rt_fail("dynamic '+': expected two numbers or two strings");
+    if (tagA == 3 || tagB == 3) {
+        double value = numeric_value(tagA, payloadA) + numeric_value(tagB, payloadB);
+        return_dynamic(3, double_bits(value));
+        return;
+    }
+    return_dynamic(2, payloadA + payloadB);
 };
 
 function<void> dyn_sub(int64: tagA, int64: payloadA, int64: tagB, int64: payloadB) {
-    inline__asm__(call main_rt_dyn_sub
-                  mov rdx, rax
-                  mov rax, qword ptr [rip+main_rt_last_tag]);
+    if (numeric_tag(tagA) == false || numeric_tag(tagB) == false)
+        rt_fail("dynamic '-': expected numbers");
+    if (tagA == 3 || tagB == 3) {
+        double value = numeric_value(tagA, payloadA) - numeric_value(tagB, payloadB);
+        return_dynamic(3, double_bits(value));
+        return;
+    }
+    return_dynamic(2, payloadA - payloadB);
 };
 
 function<void> dyn_mul(int64: tagA, int64: payloadA, int64: tagB, int64: payloadB) {
-    inline__asm__(call main_rt_dyn_mul
-                  mov rdx, rax
-                  mov rax, qword ptr [rip+main_rt_last_tag]);
+    if (numeric_tag(tagA) == false || numeric_tag(tagB) == false)
+        rt_fail("dynamic '*': expected numbers");
+    if (tagA == 3 || tagB == 3) {
+        double value = numeric_value(tagA, payloadA) * numeric_value(tagB, payloadB);
+        return_dynamic(3, double_bits(value));
+        return;
+    }
+    return_dynamic(2, payloadA * payloadB);
 };
 
 function<void> dyn_div(int64: tagA, int64: payloadA, int64: tagB, int64: payloadB) {
-    inline__asm__(call main_rt_dyn_div
-                  mov rdx, rax
-                  mov rax, qword ptr [rip+main_rt_last_tag]);
+    if (numeric_tag(tagA) == false || numeric_tag(tagB) == false)
+        rt_fail("dynamic '/': expected numbers");
+    if (tagA == 3 || tagB == 3) {
+        double value = numeric_value(tagA, payloadA) / numeric_value(tagB, payloadB);
+        return_dynamic(3, double_bits(value));
+        return;
+    }
+    if (payloadB == 0) rt_fail("division by zero");
+    int64 minimum = -9223372036854775807 - 1;
+    if (payloadA == minimum && payloadB == -1)
+        rt_fail("integer division overflow");
+    return_dynamic(2, payloadA / payloadB);
 };
 
 function<void> dyn_mod(int64: tagA, int64: payloadA, int64: tagB, int64: payloadB) {
-    inline__asm__(call main_rt_dyn_mod
-                  mov rdx, rax
-                  mov rax, qword ptr [rip+main_rt_last_tag]);
+    if (numeric_tag(tagA) == false || numeric_tag(tagB) == false)
+        rt_fail("dynamic '%': expected numbers");
+    if (tagA == 3 || tagB == 3)
+        rt_fail("dynamic '%': modulo requires integer operands");
+    if (payloadB == 0) rt_fail("division by zero");
+    int64 minimum = -9223372036854775807 - 1;
+    if (payloadA == minimum && payloadB == -1) {
+        return_dynamic(2, 0);
+        return;
+    }
+    return_dynamic(2, payloadA % payloadB);
 };
 
 function<void> dyn_neg(int64: tag, int64: payload) {
-    inline__asm__(call main_rt_dyn_neg
-                  mov rdx, rax
-                  mov rax, qword ptr [rip+main_rt_last_tag]);
+    if (numeric_tag(tag) == false) rt_fail("dynamic unary '-': expected a number");
+    if (tag == 3) {
+        return_dynamic(3, double_bits(-double_from_bits(payload)));
+        return;
+    }
+    int64 minimum = -9223372036854775807 - 1;
+    if (payload == minimum) {
+        return_dynamic(2, payload);
+        return;
+    }
+    return_dynamic(2, -payload);
 };
 
-function<int64> parse_int(string: text, int64: base) {
-    return main_rt_parse_int(text, base);
+function<void> dyn_fail(int64: expected, int64: got) {
+    rt_write(2, "paper runtime error: dynamic cast failed (expected tag ", 55);
+    rt_write(2, format_int(expected), strlen(format_int(expected)));
+    rt_write(2, ", got ", 6);
+    int64 text = rt_to_int(string*: format_int(got));
+    rt_write(2, rt_as_string(text), strlen(rt_as_string(text)));
+    rt_write(2, ")\n", 2);
+    rt_exit(1);
 };
 
-function<int64> parse_float(string: text) {
-    return main_rt_parse_float(text);
+function<void> divzero() {
+    rt_fail("division by zero");
 };
 
-function<int64> sys_run(string: command) {
-    return main_rt_sys_run(command);
+function<void> missing_return() {
+    rt_fail("function reached the end of its body without returning a value");
 };
 
-function<int64> sys_run_capture(string: command, int64: output) {
-    return main_rt_sys_run_capture(command, output);
+// ---------------------------------------------------------------------------
+// bytes: a growable binary buffer with an explicit length.
+// Layout: [0]=length, [8]=capacity, [16]=data pointer.
+// ---------------------------------------------------------------------------
+
+function<int64> bytes_create(int64: length) {
+    if (length < 0 || length > 67108864)
+        rt_fail("bytes: size must be between 0 and 67108864 bytes");
+    int64 handle = rt_alloc(24);
+    rt_store8(string*: handle, 0, length);
+    int64 capacity = length;
+    if (capacity <= 0) capacity = 8;
+    rt_store8(string*: handle, 8, capacity);
+    rt_store8(string*: handle, 16, rt_alloc(capacity));
+    return handle;
 };
 
-function<string> sys_env(string: name) {
-    return main_rt_sys_env(name);
+function<int64> bytes_reserve(int64: handle, int64: needed) {
+    if (handle == 0) rt_fail("bytes: null handle");
+    int64 capacity = rt_load8(string*: handle, 8);
+    if (needed <= capacity) return handle;
+    if (needed < 0 || needed > 67108864) rt_fail("bytes is too large");
+    int64 grown = capacity;
+    if (grown <= 0) grown = 8;
+    while (grown < needed) {
+        if (grown > 33554432) {
+            grown = 67108864;
+            break;
+        }
+        grown = grown * 2;
+    };
+    int64 data = rt_load8(string*: handle, 16);
+    int64 replacement = rt_alloc(grown);
+    int64 length = rt_load8(string*: handle, 0);
+    rt_copy(string*: replacement, string*: data, length);
+    rt_store8(string*: handle, 8, grown);
+    rt_store8(string*: handle, 16, replacement);
+    return handle;
 };
 
 function<int64> bytes_alloc(int64: length) {
-    return main_rt_bytes_alloc(length);
+    return bytes_create(length);
 };
 
 function<int64> bytes_from_string(string: text) {
-    return main_rt_bytes_from_string(text);
+    if (int64: string*: text == 0) rt_fail("bytes_from_string: null string");
+    int64 length = strlen(text);
+    int64 handle = bytes_create(length);
+    rt_copy(string*: rt_load8(string*: handle, 16), string*: text, length);
+    return handle;
 };
 
 function<int64> bytes_at(int64: handle, int64: index) {
-    return main_rt_bytes_at(handle, index);
+    if (handle == 0) rt_fail("bytes: null handle");
+    int64 length = rt_load8(string*: handle, 0);
+    if (index < 0 || index >= length) rt_fail("bytes: index out of range");
+    return rt_load8(string*: handle, 16) + index;
 };
 
 function<int64> bytes_extend(int64: handle, int64: index) {
-    return main_rt_bytes_extend(handle, index);
+    if (handle == 0) rt_fail("bytes: null handle");
+    if (index < 0 || index >= 67108864) rt_fail("bytes: index out of range");
+    bytes_reserve(handle, index + 1);
+    int64 length = rt_load8(string*: handle, 0);
+    if (index >= length) {
+        int64 data = rt_load8(string*: handle, 16);
+        rt_zero(string*: (data + length), index + 1 - length);
+        rt_store8(string*: handle, 0, index + 1);
+    }
+    return rt_load8(string*: handle, 16) + index;
 };
 
 function<int64> bytes_length(int64: handle) {
-    return main_rt_bytes_length(handle);
+    if (handle == 0) return 0;
+    return rt_load8(string*: handle, 0);
+};
+
+function<int64> bytes_append_ptr(int64: handle, int64: source, int64: count) {
+    if (handle == 0) rt_fail("bytes: null handle");
+    if (count <= 0) return handle;
+    int64 length = rt_load8(string*: handle, 0);
+    if (length > 67108864 - count) rt_fail("bytes is too large");
+    bytes_reserve(handle, length + count);
+    int64 data = rt_load8(string*: handle, 16);
+    rt_copy(string*: (data + length), string*: source, count);
+    rt_store8(string*: handle, 0, length + count);
+    return handle;
 };
 
 function<int64> bytes_append_char(int64: handle, int64: value) {
-    return main_rt_bytes_append_char(handle, value);
+    int64 byteBuffer = rt_alloc(1);
+    rt_store1(string*: byteBuffer, 0, value & 0xFF);
+    return bytes_append_ptr(handle, byteBuffer, 1);
 };
 
 function<int64> bytes_append_string(int64: handle, string: text) {
-    return main_rt_bytes_append_string(handle, text);
+    if (int64: string*: text == 0) rt_fail("bytes.append_string: null string");
+    return bytes_append_ptr(handle, rt_to_int(string*: text), strlen(text));
 };
 
 function<int64> bytes_append_bytes(int64: handle, int64: other) {
-    return main_rt_bytes_append_bytes(handle, other);
+    if (handle == 0 || other == 0) rt_fail("bytes: null handle");
+    int64 count = rt_load8(string*: other, 0);
+    if (count <= 0) return handle;
+    int64 offset = 0;
+    if (other == handle) offset = rt_load8(string*: handle, 16) - rt_load8(string*: other, 16);
+    int64 length = rt_load8(string*: handle, 0);
+    if (length > 67108864 - count) rt_fail("bytes is too large");
+    bytes_reserve(handle, length + count);
+    int64 source = rt_load8(string*: other, 16);
+    if (other == handle) source = rt_load8(string*: handle, 16) + offset;
+    int64 data = rt_load8(string*: handle, 16);
+    rt_copy(string*: (data + length), string*: source, count);
+    rt_store8(string*: handle, 0, length + count);
+    return handle;
 };
 
 function<int64> bytes_append_int(int64: handle, int64: value, int64: base) {
-    return main_rt_bytes_append_int(handle, value, base);
+    string text = "";
+    if (base == 10) text = format_int(value);
+    else if (base == 16) text = format_hex(value);
+    else rt_fail("bytes.append_int: base must be 10 or 16");
+    return bytes_append_ptr(handle, rt_to_int(string*: text), strlen(text));
 };
 
 function<string> bytes_to_string(int64: handle) {
-    return main_rt_bytes_to_string(handle);
+    if (handle == 0) rt_fail("bytes: null handle");
+    int64 length = rt_load8(string*: handle, 0);
+    int64 pointer = rt_alloc(length + 1);
+    rt_copy(string*: pointer, string*: rt_load8(string*: handle, 16), length);
+    rt_store1(string*: pointer, length, 0);
+    return rt_as_string(pointer);
 };
 
 function<bool> bytes_equals(int64: handle, string: text) {
-    return main_rt_bytes_equals(handle, text);
+    if (handle == 0) rt_fail("bytes: null handle");
+    if (int64: string*: text == 0) rt_fail("bytes.equals: null string");
+    int64 length = rt_load8(string*: handle, 0);
+    if (strlen(text) != length) return false;
+    int64 data = rt_load8(string*: handle, 16);
+    int64 index = 0;
+    while (index < length) {
+        if (rt_load1u(string*: data, index) != rt_load1u(string*: text, index))
+            return false;
+        index += 1;
+    };
+    return true;
+};
+
+// ---------------------------------------------------------------------------
+// Number parsing.
+// ---------------------------------------------------------------------------
+
+function<int64> parse_digit(int: ch) {
+    if (ch >= 48 && ch <= 57) return ch - 48;
+    if (ch >= 97 && ch <= 122) return ch - 87;
+    if (ch >= 65 && ch <= 90) return ch - 55;
+    return -1;
+};
+
+function<int64> parse_int(string: text, int64: base) {
+    if (int64: string*: text == 0) rt_fail("parse_int: null string");
+    if (base != 0 && (base < 2 || base > 36))
+        rt_fail("parse_int: base must be 0 or between 2 and 36");
+    int64 cleaned = bytes_alloc(0);
+    int64 length = strlen(text);
+    int64 index = 0;
+    while (index < length) {
+        int ch = rt_load1u(string*: text, index);
+        if (ch != 95) bytes_append_char(cleaned, ch);
+        index += 1;
+    };
+    int64 size = rt_load8(string*: cleaned, 0);
+    int64 data = rt_load8(string*: cleaned, 16);
+    int64 begin = 0;
+    int64 negative = 0;
+    if (size > 0) {
+        int first = rt_load1u(string*: data, 0);
+        if (first == 43 || first == 45) {
+            if (first == 45) negative = 1;
+            begin = 1;
+        }
+    }
+    int64 effective = base;
+    int64 hasPrefix = 0;
+    if (begin + 1 < size && rt_load1u(string*: data, begin) == 48) {
+        int second = rt_load1u(string*: data, begin + 1);
+        if (second == 120 || second == 88) {
+            if (base != 0 && base != 16)
+                rt_fail("parse_int: 0x prefix does not match the requested base");
+            effective = 16;
+            hasPrefix = 1;
+            begin += 2;
+        } else if (second == 98 || second == 66) {
+            if (base != 0 && base != 2)
+                rt_fail("parse_int: 0b prefix does not match the requested base");
+            effective = 2;
+            hasPrefix = 1;
+            begin += 2;
+        } else if (effective == 0) {
+            effective = 10;
+        }
+    } else if (effective == 0) {
+        effective = 10;
+    }
+    if (begin >= size) {
+        if (hasPrefix == 1) rt_fail("parse_int: prefix has no digits");
+        rt_fail("parse_int: empty string");
+    }
+    int64 value = 0;
+    index = begin;
+    while (index < size) {
+        int64 digit = parse_digit(rt_load1u(string*: data, index));
+        if (digit < 0 || digit >= effective) rt_fail("parse_int: invalid digit");
+        if (value > (0x7FFFFFFFFFFFFFFF - digit) / effective)
+            rt_fail("parse_int: integer overflows 64 bits");
+        value = value * effective + digit;
+        index += 1;
+    };
+    if (negative == 1) value = -value;
+    return value;
+};
+
+function<int64> parse_float(string: text) {
+    if (int64: string*: text == 0) rt_fail("parse_float: null string");
+    int64 cleaned = bytes_alloc(0);
+    int64 length = strlen(text);
+    int64 index = 0;
+    while (index < length) {
+        int ch = rt_load1u(string*: text, index);
+        if (ch != 95) bytes_append_char(cleaned, ch);
+        index += 1;
+    };
+    int64 size = rt_load8(string*: cleaned, 0);
+    int64 data = rt_load8(string*: cleaned, 16);
+    if (size == 0) rt_fail("parse_float: empty string");
+    index = 0;
+    int64 negative = 0;
+    if (rt_load1u(string*: data, index) == 43 || rt_load1u(string*: data, index) == 45) {
+        if (rt_load1u(string*: data, index) == 45) negative = 1;
+        index += 1;
+    }
+    double value = 0.0;
+    int64 digitsBefore = 0;
+    while (index < size) {
+        int64 digit = parse_digit(rt_load1u(string*: data, index));
+        if (digit < 0 || digit > 9) break;
+        value = value * 10.0 + double: digit;
+        digitsBefore += 1;
+        index += 1;
+    };
+    int64 digitsAfter = 0;
+    double fraction = 0.0;
+    if (index < size && rt_load1u(string*: data, index) == 46) {
+        index += 1;
+        while (index < size) {
+            int64 digit = parse_digit(rt_load1u(string*: data, index));
+            if (digit < 0 || digit > 9) break;
+            fraction = fraction * 10.0 + double: digit;
+            digitsAfter += 1;
+            index += 1;
+        };
+    } else if (digitsBefore == 0) {
+        rt_fail("parse_float: malformed floating-point number");
+    }
+    if (digitsBefore + digitsAfter == 0)
+        rt_fail("parse_float: malformed floating-point number");
+    int64 division = 0;
+    while (division < digitsAfter) {
+        value = value * 10.0;
+        division += 1;
+    };
+    value = value + fraction;
+    while (division > 0) {
+        value = value / 10.0;
+        division -= 1;
+    };
+    int64 exponent = 0;
+    int64 exponentNegative = 0;
+    if (index < size && (rt_load1u(string*: data, index) == 101 ||
+                         rt_load1u(string*: data, index) == 69)) {
+        index += 1;
+        if (index < size && (rt_load1u(string*: data, index) == 43 ||
+                             rt_load1u(string*: data, index) == 45)) {
+            if (rt_load1u(string*: data, index) == 45) exponentNegative = 1;
+            index += 1;
+        }
+        int64 any = 0;
+        while (index < size) {
+            int64 digit = parse_digit(rt_load1u(string*: data, index));
+            if (digit < 0 || digit > 9) break;
+            exponent = exponent * 10 + digit;
+            any = 1;
+            index += 1;
+            if (exponent > 10000) rt_fail("parse_float: floating-point value out of range");
+        };
+        if (any == 0) rt_fail("parse_float: malformed floating-point number");
+    }
+    if (index != size) rt_fail("parse_float: malformed floating-point number");
+    while (exponent > 0) {
+        if (exponentNegative == 1) value = value / 10.0;
+        else value = value * 10.0;
+        exponent -= 1;
+    };
+    if (negative == 1) value = -value;
+    return double_bits(value);
+};
+
+// ---------------------------------------------------------------------------
+// stdin.
+// ---------------------------------------------------------------------------
+
+function<void> input(string*: buffer) {
+    if (int64: buffer == 0) rt_fail("input: null buffer");
+    int64 one = rt_alloc(1);
+    int64 count = 0;
+    while (count < 4095) {
+        int64 got = rt_read(0, string*: one, 1);
+        if (got <= 0) break;
+        int ch = rt_load1u(string*: one, 0);
+        rt_store1(buffer, count, ch);
+        count += 1;
+        if (ch == 10) break;
+    };
+    rt_store1(buffer, count, 0);
+    int64 length = strlen(string: buffer);
+    while (length > 0 &&
+           (rt_load1u(buffer, length - 1) == 10 || rt_load1u(buffer, length - 1) == 13)) {
+        rt_store1(buffer, length - 1, 0);
+        length -= 1;
+    };
+};
+
+function<void> getch(string*: buffer) {
+    if (int64: buffer == 0) rt_fail("getch: null buffer");
+    int64 one = rt_alloc(1);
+    int64 termiosBuffer = rt_alloc(64);
+    int64 original = rt_alloc(64);
+    int64 isTty = rt_ioctl(0, 0x5401, string*: termiosBuffer);
+    int64 restored = 0;
+    if (isTty == 0) {
+        rt_copy(string*: original, string*: termiosBuffer, 64);
+        int64 flags = rt_load4u(string*: termiosBuffer, 12);
+        flags = flags & (~(2 | 8));
+        rt_store4(string*: termiosBuffer, 12, flags);
+        rt_store1(string*: termiosBuffer, 17 + 6, 1);
+        rt_store1(string*: termiosBuffer, 17 + 5, 0);
+        if (rt_ioctl(0, 0x5402, string*: termiosBuffer) == 0) restored = 1;
+    }
+    int64 got = rt_read(0, string*: one, 1);
+    if (restored == 1) rt_ioctl(0, 0x5402, string*: original);
+    if (got <= 0) rt_store1(buffer, 0, 0);
+    else rt_store1(buffer, 0, rt_load1u(string*: one, 0));
+};
+
+// ---------------------------------------------------------------------------
+// Process helpers. /proc/self/environ is the environment source: the Paper
+// main wrapper receives argc/argv only.
+// ---------------------------------------------------------------------------
+
+function<int64> environ_buffer() {
+    int64 path = rt_alloc(20);
+    rt_copy(string*: path, string*: "/proc/self/environ", 19);
+    rt_store1(string*: path, 19, 0);
+    int64 fd = rt_open(rt_as_string(path), 0, 0);
+    if (fd < 0) return 0;
+    int64 buffer = rt_alloc(1048576);
+    int64 total = 0;
+    while (total < 1048575) {
+        int64 got = rt_read(fd, string*: (buffer + total), 1048575 - total);
+        if (got <= 0) break;
+        total += got;
+    };
+    rt_close(fd);
+    rt_store1(string*: buffer, total, 0);
+    return buffer;
+};
+
+function<int64> make_envp() {
+    int64 data = environ_buffer();
+    if (data == 0) return 0;
+    int64 count = 0;
+    int64 index = 0;
+    while (true) {
+        if (rt_load1u(string*: data, index) == 0) {
+            count += 1;
+            break;
+        }
+        int64 length = strlen(rt_as_string(data + index));
+        index += length + 1;
+        count += 1;
+    };
+    int64 array = rt_alloc((count + 1) * 8);
+    index = 0;
+    int64 slot = 0;
+    while (slot < count) {
+        rt_store8(string*: array, slot * 8, data + index);
+        int64 length = strlen(rt_as_string(data + index));
+        index += length + 1;
+        slot += 1;
+    };
+    rt_store8(string*: array, count * 8, 0);
+    return array;
+};
+
+function<int64> decode_status(int64: status) {
+    int64 signal = status & 0x7F;
+    if (signal == 0) return (status >> 8) & 0xFF;
+    if (signal != 0x7F) return 128 + signal;
+    return status;
+};
+
+function<int64> sys_run(string: command) {
+    if (int64: string*: command == 0) rt_fail("sys.run: null command");
+    int64 envp = make_envp();
+    int64 pid = rt_fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        int64 argv = rt_alloc(32);
+        rt_store8(string*: argv, 0, rt_to_int(string*: "/bin/sh"));
+        rt_store8(string*: argv, 8, rt_to_int(string*: "-c"));
+        rt_store8(string*: argv, 16, rt_to_int(string*: command));
+        rt_store8(string*: argv, 24, 0);
+        rt_execve("/bin/sh", string*: argv, string*: envp);
+        rt_exit(127);
+    }
+    int64 statusBuffer = rt_alloc(8);
+    int64 result = rt_wait4(pid, string*: statusBuffer, 0, 0);
+    if (result < 0) return -1;
+    return decode_status(rt_load4u(string*: statusBuffer, 0));
+};
+
+function<int64> sys_run_capture(string: command, int64: output) {
+    if (int64: string*: command == 0) rt_fail("sys.run_capture: null command");
+    if (output == 0) rt_fail("sys.run_capture: null bytes handle");
+    rt_store8(string*: output, 0, 0);
+    int64 envp = make_envp();
+    int64 fds = rt_alloc(8);
+    if (rt_pipe(string*: fds) != 0) rt_fail("sys.run_capture: cannot start command");
+    int64 readFd = rt_load4u(string*: fds, 0);
+    int64 writeFd = rt_load4u(string*: fds, 4);
+    int64 pid = rt_fork();
+    if (pid < 0) rt_fail("sys.run_capture: cannot start command");
+    if (pid == 0) {
+        rt_close(readFd);
+        rt_dup2(writeFd, 1);
+        rt_dup2(writeFd, 2);
+        int64 argv = rt_alloc(32);
+        rt_store8(string*: argv, 0, rt_to_int(string*: "/bin/sh"));
+        rt_store8(string*: argv, 8, rt_to_int(string*: "-c"));
+        rt_store8(string*: argv, 16, rt_to_int(string*: command));
+        rt_store8(string*: argv, 24, 0);
+        rt_execve("/bin/sh", string*: argv, string*: envp);
+        rt_exit(127);
+    }
+    rt_close(writeFd);
+    int64 buffer = rt_alloc(4096);
+    while (true) {
+        int64 got = rt_read(readFd, string*: buffer, 4096);
+        if (got <= 0) break;
+        bytes_append_ptr(output, buffer, got);
+    };
+    rt_close(readFd);
+    int64 statusBuffer = rt_alloc(8);
+    int64 result = rt_wait4(pid, string*: statusBuffer, 0, 0);
+    if (result < 0) rt_fail("sys.run_capture: cannot collect exit status");
+    return decode_status(rt_load4u(string*: statusBuffer, 0));
+};
+
+function<string> sys_env(string: name) {
+    if (int64: string*: name == 0) rt_fail("sys.env: null name");
+    int64 data = environ_buffer();
+    if (data == 0) return "";
+    int64 nameLength = strlen(name);
+    int64 index = 0;
+    while (true) {
+        if (rt_load1u(string*: data, index) == 0) break;
+        int64 length = strlen(rt_as_string(data + index));
+        if (length > nameLength && rt_load1u(string*: data, index + nameLength) == 61) {
+            int64 match = 1;
+            int64 inner = 0;
+            while (inner < nameLength) {
+                if (rt_load1u(string*: data, index + inner) !=
+                    rt_load1u(string*: name, inner)) {
+                    match = 0;
+                    break;
+                }
+                inner += 1;
+            };
+            if (match == 1) return rt_as_string(data + index + nameLength + 1);
+        }
+        index += length + 1;
+    };
+    return "";
+};
+
+function<int64> alloc(int64: bytes) {
+    if (bytes <= 0 || bytes > 67108864)
+        rt_fail("alloc: size must be between 1 and 67108864 bytes");
+    return rt_alloc(bytes);
+};
+
+function<int64> rt_bytes_data(int64: handle) {
+    if (handle == 0) return 0;
+    return rt_load8(string*: handle, 16);
+};
+
+function<void> rt_bytes_set_length(int64: handle, int64: length) {
+    if (handle == 0) return;
+    rt_store8(string*: handle, 0, length);
 };

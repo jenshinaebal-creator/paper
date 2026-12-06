@@ -1,0 +1,519 @@
+// Paper 2.0.0 compiler — generic utilities, file and process helpers.
+
+function<void> u_exit(int: code) {
+    inline__asm__(mov eax, 60
+                  mov edi, edi
+                  syscall);
+};
+
+// Raw write on a file descriptor. Used for output that must not gain the
+// trailing newline that `print` adds (assembly, usage text, error lines).
+function<void> u_raw_write(int: fd, string*: data, int64: count) {
+    inline__asm__(mov rax, 1
+                  syscall
+                  leave
+                  ret);
+};
+
+function<void> u_write_out(string: text) {
+    u_raw_write(1, text, strlen(text));
+};
+
+function<void> u_write_err(string: text) {
+    u_raw_write(2, text, strlen(text));
+};
+
+function<string> u_itoa(int64: value) {
+    bytes buffer = bytes_alloc(0);
+    buffer.append_int(value, 10);
+    return buffer.to_string();
+};
+
+function<string> u_hex64(int64: value) {
+    bytes buffer = bytes_from_string("0x");
+    buffer.append_int(value, 16);
+    return buffer.to_string();
+};
+
+function<int> u_str_cmp(string: a, string: b) {
+    bytes left = bytes_from_string(a);
+    bytes right = bytes_from_string(b);
+    int64 index = 0;
+    while (index < left.length() && index < right.length()) {
+        int x = u_byte(left, index);
+        int y = u_byte(right, index);
+        if (x < y) return -1;
+        if (x > y) return 1;
+        index += 1;
+    };
+    if (left.length() < right.length()) return -1;
+    if (left.length() > right.length()) return 1;
+    return 0;
+};
+
+function<string> u_hex_u64(int64: value) {
+    return u_hex64(value);
+};
+
+// Bit reinterpretation. Paper has value conversions only, so these two shims
+// move the raw IEEE-754 bits through the integer registers.
+function<int64> u_f64_bits(double: value) {
+    inline__asm__(mov rax, rdi
+                  leave
+                  ret);
+};
+
+function<double> u_f64_from_bits(int64: bits) {
+    inline__asm__(movq xmm0, rdi
+                  leave
+                  ret);
+};
+
+function<int64> u_wrap_int(int64: value, int: bits) {
+    if (bits >= 64) return value;
+    int64 mask = (1 << bits) - 1;
+    int64 raw = value & mask;
+    int64 sign = 1 << (bits - 1);
+    if ((raw & sign) != 0) raw = raw | (~mask);
+    return raw;
+};
+
+function<int> u_byte(bytes: data, int64: index) {
+    return (int: data[index]) & 255;
+};
+
+function<string> u_char_text(int: code) {
+    bytes buffer = bytes_alloc(0);
+    buffer.append_char(char: code);
+    return buffer.to_string();
+};
+
+function<bool> u_is_digit(int: c) {
+    return c >= 48 && c <= 57;
+};
+
+function<bool> u_is_alpha(int: c) {
+    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+};
+
+function<bool> u_is_alnum(int: c) {
+    return u_is_alpha(c) || u_is_digit(c);
+};
+
+function<bool> u_is_xdigit(int: c) {
+    return u_is_digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102);
+};
+
+function<bool> u_is_space(int: c) {
+    return c == 32 || c == 9 || c == 10 || c == 13 || c == 11 || c == 12;
+};
+
+function<int> u_hex_value(int: c) {
+    if (c >= 48 && c <= 57) return c - 48;
+    if (c >= 97 && c <= 102) return c - 87;
+    if (c >= 65 && c <= 70) return c - 55;
+    return -1;
+};
+
+function<bool> u_is_ident_start(int: c) {
+    return u_is_alpha(c) || c == 95;
+};
+
+function<bool> u_is_ident_cont(int: c) {
+    return u_is_alnum(c) || c == 95;
+};
+
+function<bool> u_is_identifier(string: text) {
+    bytes data = bytes_from_string(text);
+    int64 size = data.length();
+    if (size == 0) return false;
+    if (!u_is_ident_start(u_byte(data, 0))) return false;
+    int64 index = 1;
+    while (index < size) {
+        if (!u_is_ident_cont(u_byte(data, index))) return false;
+        index += 1;
+    };
+    return true;
+};
+
+function<string> u_slice(bytes: data, int64: begin, int64: end) {    if (begin < 0) begin = 0;
+    if (end > data.length()) end = data.length();
+    if (end < begin) end = begin;
+    bytes out = bytes_alloc(0);
+    int64 index = begin;
+    while (index < end) {
+        out.append_char(data[index]);
+        index += 1;
+    };
+    return out.to_string();
+};
+
+function<string> u_trim(string: text) {
+    bytes data = bytes_from_string(text);
+    int64 size = data.length();
+    int64 begin = 0;
+    while (begin < size && u_is_space(u_byte(data, begin))) begin += 1;
+    int64 end = size;
+    while (end > begin && u_is_space(u_byte(data, end - 1))) end -= 1;
+    return u_slice(data, begin, end);
+};
+
+function<bool> u_starts_with_at(bytes: data, int64: position, string: text) {
+    bytes needle = bytes_from_string(text);
+    int64 size = needle.length();
+    if (position + size > data.length()) return false;
+    int64 index = 0;
+    while (index < size) {
+        if (u_byte(data, position + index) != u_byte(needle, index)) return false;
+        index += 1;
+    };
+    return true;
+};
+
+function<bool> u_ends_with(string: text, string: suffix) {
+    bytes data = bytes_from_string(text);
+    bytes tail = bytes_from_string(suffix);
+    int64 size = data.length();
+    int64 count = tail.length();
+    if (count > size) return false;
+    int64 index = 0;
+    while (index < count) {
+        if (u_byte(data, size - count + index) != u_byte(tail, index)) return false;
+        index += 1;
+    };
+    return true;
+};
+
+function<bool> u_contains(string: text, string: needle) {
+    bytes data = bytes_from_string(text);
+    bytes part = bytes_from_string(needle);
+    int64 size = data.length();
+    int64 count = part.length();
+    if (count == 0) return true;
+    if (count > size) return false;
+    int64 index = 0;
+    while (index + count <= size) {
+        int64 inner = 0;
+        int matched = 1;
+        while (inner < count) {
+            if (u_byte(data, index + inner) != u_byte(part, inner)) {
+                matched = 0;
+                break;
+            }
+            inner += 1;
+        };
+        if (matched == 1) return true;
+        index += 1;
+    };
+    return false;
+};
+
+function<string> u_shell_quote(string: text) {
+    bytes data = bytes_from_string(text);
+    int64 size = data.length();
+    bytes out = bytes_from_string("'");
+    int64 index = 0;
+    while (index < size) {
+        int c = u_byte(data, index);
+        if (c == 39) {
+            out.append_string("'\\''");
+        } else {
+            out.append_char(char: c);
+        }
+        index += 1;
+    };
+    out.append_char('\'');
+    return out.to_string();
+};
+
+function<CmdResult> u_capture(string: command) {
+    CmdResult result;
+    bytes output = bytes_alloc(0);
+    result.status = sys.run_capture(command, output);
+    result.text = output.to_string();
+    return result;
+};
+
+function<string> u_realpath(string: path) {
+    CmdResult result = u_capture("realpath -m -- " + u_shell_quote(path));
+    if (result.status != 0) return path;
+    string text = u_trim(result.text);
+    if (text == "") return path;
+    return text;
+};
+
+function<string> u_basename(string: path) {
+    bytes data = bytes_from_string(path);
+    int64 size = data.length();
+    int64 index = size;
+    while (index > 0) {
+        int c = u_byte(data, index - 1);
+        if (c == 47 || c == 92) break;
+        index -= 1;
+    };
+    return u_slice(data, index, size);
+};
+
+function<string> u_dirname(string: path) {
+    bytes data = bytes_from_string(path);
+    int64 size = data.length();
+    int64 index = size;
+    while (index > 0) {
+        int c = u_byte(data, index - 1);
+        if (c == 47 || c == 92) break;
+        index -= 1;
+    };
+    if (index == 0) return ".";
+    int64 end = index - 1;
+    while (end > 0) {
+        int c = u_byte(data, end - 1);
+        if (c != 47 && c != 92) break;
+        end -= 1;
+    };
+    if (end == 0) return "/";
+    return u_slice(data, 0, end);
+};
+
+function<int> u_path_has_directory(string: path) {
+    bytes data = bytes_from_string(path);
+    int64 size = data.length();
+    int64 index = 0;
+    while (index < size) {
+        int c = u_byte(data, index);
+        if (c == 47 || c == 92) return 1;
+        index += 1;
+    };
+    return 0;
+};
+
+function<string> u_default_output(string: input) {
+    string base = u_basename(input);
+    bytes data = bytes_from_string(base);
+    int64 size = data.length();
+    int64 dot = -1;
+    int64 index = 0;
+    while (index < size) {
+        if (u_byte(data, index) == 46) dot = index;
+        index += 1;
+    };
+    if (dot > 0) base = u_slice(data, 0, dot);
+    if (base == "") base = "a.out";
+    return base;
+};
+
+function<string> u_library_name_from_output(string: output) {
+    string base = u_basename(output);
+    if (u_ends_with(base, ".o")) {
+        bytes data = bytes_from_string(base);
+        base = u_slice(data, 0, data.length() - 2);
+    }
+    return base;
+};
+
+function<bool> u_file_exists(string: path) {
+    return sys.run("test -f " + u_shell_quote(path)) == 0;
+};
+
+function<bool> u_path_writable(string: path) {
+    return sys.run("test -w " + u_shell_quote(path)) == 0;
+};
+
+function<bytes> u_read_file_bytes(string: path) {
+    if (!u_file_exists(path)) {
+        u_write_err("paper: cannot read '" + path + "'\n");
+        u_exit(1);
+    }
+    file handle = file.open(path);
+    int64 size = handle.size();
+    if (size <= 0) return bytes_alloc(0);
+    return handle.read_at(0, size);
+};
+
+function<string> u_read_file_text(string: path) {
+    return u_read_file_bytes(path).to_string();
+};
+
+function<void> u_write_file_bytes(string: path, bytes: data) {
+    string parent = u_dirname(path);
+    if (parent != "" && parent != "." && !u_path_writable(parent)) {
+        u_write_err("paper: cannot write '" + path + "'\n");
+        u_exit(1);
+    }
+    file handle = file.open(path);
+    handle.write_bytes(data);
+};
+
+function<void> u_write_file_text(string: path, string: text) {
+    u_write_file_bytes(path, bytes_from_string(text));
+};
+
+function<string> u_make_temp_dir() {
+    CmdResult result = u_capture("mktemp -d /tmp/paper-XXXXXX");
+    if (result.status != 0) {
+        u_write_err("paper: cannot create a temporary directory\n");
+        u_exit(1);
+    }
+    return u_trim(result.text);
+};
+
+function<void> u_remove_dir(string: directory) {
+    if (directory == "") return;
+    int status = sys.run("rm -rf " + u_shell_quote(directory));
+    if (status < 0) return;
+};
+
+function<void> u_mkdirs(string: directory) {
+    if (directory == "" || directory == ".") return;
+    sys.run("mkdir -p " + u_shell_quote(directory));
+};
+
+function<string> u_env(string: name) {
+    string value = sys.env(name);
+    if (value == "") return "";
+    return value;
+};
+
+function<string> u_compiler_command() {
+    string configured = u_env("PAPER_CXX");
+    if (configured != "") return configured;
+    return "g++";
+};
+
+function<bool> u_is_builtin_library(string: name) {
+    if (name == "MainLib") return true;
+    if (name == "StdFileIO") return true;
+    if (name == "Rnd_O") return true;
+    if (name == "Vector") return true;
+    if (name == "Sys") return true;
+    if (name == "assembly") return true;
+    return false;
+};
+
+function<void> u_error_at(int: line, int: col, string: message) {
+    u_write_err(u_itoa(line) + ":" + u_itoa(col) + ": error: " + message + "\n");
+    u_exit(1);
+};
+
+function<void> u_file_error(string: file, int: line, int: col, string: message) {
+    u_write_err(file + ":" + u_itoa(line) + ":" + u_itoa(col) + ": error: " +
+                message + "\n");
+    u_exit(1);
+};
+
+function<void> u_fatal(string: message) {
+    u_write_err("paper: " + message + "\n");
+    u_exit(1);
+};
+
+function<Vector<string>> u_split_spaces(string: text) {
+    Vector<string> parts;
+    bytes data = bytes_from_string(text);
+    int64 size = data.length();
+    int64 index = 0;
+    while (index < size) {
+        while (index < size && u_is_space(u_byte(data, index))) index += 1;
+        if (index >= size) break;
+        int64 start = index;
+        while (index < size && !u_is_space(u_byte(data, index))) index += 1;
+        parts.append(u_slice(data, start, index));
+    };
+    return parts;
+};
+
+function<Vector<string>> u_split_on(string: text, int: separator) {
+    Vector<string> parts;
+    bytes data = bytes_from_string(text);
+    int64 size = data.length();
+    int64 begin = 0;
+    int64 index = 0;
+    while (index <= size) {
+        if (index == size || u_byte(data, index) == separator) {
+            parts.append(u_slice(data, begin, index));
+            begin = index + 1;
+        }
+        index += 1;
+    };
+    return parts;
+};
+
+function<int> u_find_byte(string: text, int: needle) {
+    bytes data = bytes_from_string(text);
+    int64 index = 0;
+    while (index < data.length()) {
+        if (u_byte(data, index) == needle) return int: index;
+        index += 1;
+    };
+    return -1;
+};
+
+function<bool> u_starts_with(string: text, string: prefix) {
+    bytes data = bytes_from_string(text);
+    return u_starts_with_at(data, 0, prefix);
+};
+
+function<DecResult> u_parse_decimal_text(string: text) {
+    DecResult result;
+    result.ok = 1;
+    result.value = 0;
+    bytes data = bytes_from_string(text);
+    int64 size = data.length();
+    int64 index = 0;
+    int negative = 0;
+    if (index < size) {
+        int ch = u_byte(data, index);
+        if (ch == 43 || ch == 45) {
+            negative = ch == 45;
+            index += 1;
+        }
+    }
+    if (index >= size) {
+        result.ok = 0;
+        return result;
+    }
+    int64 value = 0;
+    while (index < size) {
+        int digit = u_hex_value(u_byte(data, index));
+        if (digit < 0 || digit > 9) {
+            result.ok = 0;
+            return result;
+        }
+        if (value > (0x7FFFFFFFFFFFFFFF - digit) / 10) {
+            result.ok = 0;
+            return result;
+        }
+        value = value * 10 + digit;
+        index += 1;
+    };
+    if (negative == 1) value = -value;
+    result.value = value;
+    return result;
+};
+
+function<DecResult> u_parse_hex_text(string: text) {
+    DecResult result;
+    result.ok = 1;
+    result.value = 0;
+    bytes data = bytes_from_string(text);
+    int64 size = data.length();
+    int64 index = 0;
+    if (size >= 2 && u_byte(data, 0) == 48) {
+        int second = u_byte(data, 1);
+        if (second == 120 || second == 88) index = 2;
+    }
+    if (index >= size) {
+        result.ok = 0;
+        return result;
+    }
+    int64 value = 0;
+    while (index < size) {
+        int digit = u_hex_value(u_byte(data, index));
+        if (digit < 0) {
+            result.ok = 0;
+            return result;
+        }
+        value = (value << 4) | digit;
+        index += 1;
+    };
+    result.value = value;
+    return result;
+};

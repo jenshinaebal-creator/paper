@@ -1,121 +1,143 @@
-<C_IMPORT>stdio.h<C_IMPORT>
-<C_IMPORT>stdlib.h<C_IMPORT>
-<C_IMPORT>string.h<C_IMPORT>
-<C_IMPORT>stdint.h<C_IMPORT>
-<C_IMPORT>"paper_runtime_types.h"<C_IMPORT>
+<IMPORT>assembly<IMPORT>
 
-// ---------------------------------------------------------------------------
-// Vector helpers. The layout is the C++ runtime's PaperVector: length,
-// capacity, element size, then the byte buffer.
-// ---------------------------------------------------------------------------
+// Paper-hosted Vector<T>. Handles point at a 32-byte header:
+// [0]=length, [8]=capacity, [16]=element size, [24]=data pointer.
 
-__C__function<int64> vec_rt_reserve(int64: handle, int64: needed) {
-    PaperRtVector *vector = (PaperRtVector *)(uintptr_t)handle;
-    if (!vector) main_rt_fail("Vector: null handle");
-    if (needed <= vector->capacity) return handle;
-    int64_t capacity = vector->capacity ? vector->capacity : 8;
-    while (capacity < needed) {
-        if (capacity > PAPER_MAX_VECTOR_ELEMENTS / 2) {
-            capacity = PAPER_MAX_VECTOR_ELEMENTS;
-            break;
-        }
-        capacity *= 2;
-    }
-    if (capacity > PAPER_MAX_ALLOCATION / vector->elemSize)
-        main_rt_fail("Vector is too large");
-    unsigned char *grown = (unsigned char *)realloc(
-        vector->data, (size_t)capacity * (size_t)vector->elemSize);
-    if (!grown) main_rt_fail("Vector: out of memory");
-    vector->data = grown;
-    vector->capacity = capacity;
-    return handle;
-}
+function<int64> vec_load8(string*: pointer, int64: offset) {
+    inline__asm__(mov rax, qword ptr [rdi+rsi]
+                  leave
+                  ret);
+};
 
-__C__function<int64> vec_rt_create(int64: elemSize) {
-    if (elemSize < 1 || elemSize > 16)
-        main_rt_fail("Vector: element size must be between 1 and 16 bytes");
-    PaperRtVector *vector = (PaperRtVector *)calloc(1, sizeof(PaperRtVector));
-    if (!vector) main_rt_fail("Vector: out of memory");
-    vector->elemSize = elemSize;
-    return (int64_t)(uintptr_t)vector;
-}
+function<void> vec_store8(string*: pointer, int64: offset, int64: value) {
+    inline__asm__(mov qword ptr [rdi+rsi], rdx
+                  leave
+                  ret);
+};
 
-__C__function<int64> vec_rt_push(int64: handle) {
-    PaperRtVector *vector = (PaperRtVector *)(uintptr_t)handle;
-    if (!vector) main_rt_fail("Vector: null handle");
-    if (vector->length >= PAPER_MAX_VECTOR_ELEMENTS) main_rt_fail("Vector is too large");
-    vec_rt_reserve(handle, vector->length + 1);
-    vector->length++;
-    return (int64_t)(uintptr_t)(vector->data +
-                                (vector->length - 1) * vector->elemSize);
-}
+function<void> vec_copy(string*: destination, string*: source, int64: count) {
+    inline__asm__(mov rcx, rdx
+                  rep movsb
+                  leave
+                  ret);
+};
 
-__C__function<int64> vec_rt_at(int64: handle, int64: index) {
-    PaperRtVector *vector = (PaperRtVector *)(uintptr_t)handle;
-    if (!vector) main_rt_fail("Vector: null handle");
-    if (index < 0 || index >= vector->length)
-        main_rt_fail("Vector: index out of range");
-    return (int64_t)(uintptr_t)(vector->data + index * vector->elemSize);
-}
+function<void> vec_zero(string*: destination, int64: count) {
+    inline__asm__(mov rcx, rsi
+                  xor eax, eax
+                  rep stosb
+                  leave
+                  ret);
+};
 
-__C__function<int64> vec_rt_length(int64: handle) {
-    PaperRtVector *vector = (PaperRtVector *)(uintptr_t)handle;
-    return vector ? vector->length : 0;
-}
+function<void> vec_fail(string: message) {
+    inline__asm__(call paper_rt_fail
+                  leave
+                  ret);
+};
 
-__C__function<int64> vec_rt_extend(int64: handle, int64: index) {
-    PaperRtVector *vector = (PaperRtVector *)(uintptr_t)handle;
-    if (!vector) main_rt_fail("Vector: null handle");
-    if (index < 0 || index >= PAPER_MAX_VECTOR_ELEMENTS)
-        main_rt_fail("Vector: index out of range");
-    vec_rt_reserve(handle, index + 1);
-    if (index >= vector->length) {
-        memset(vector->data + vector->length * vector->elemSize, 0,
-               (size_t)(index + 1 - vector->length) * (size_t)vector->elemSize);
-        vector->length = index + 1;
-    }
-    return (int64_t)(uintptr_t)(vector->data + index * vector->elemSize);
-}
+function<int64> vec_alloc(int64: size) {
+    inline__asm__(call paper_rt_alloc
+                  leave
+                  ret);
+};
 
-__C__function<int64> vec_rt_args_create(int64: argc, string*: argv) {
-    if (argc < 0) argc = 0;
-    if (argc > PAPER_MAX_VECTOR_ELEMENTS) main_rt_fail("argv: too many arguments");
-    int64_t handle = vec_rt_create(8);
-    PaperRtVector *vector = (PaperRtVector *)(uintptr_t)handle;
-    vec_rt_reserve(handle, argc);
-    vector->length = argc;
-    char **slots = (char **)vector->data;
-    char **values = (char **)argv;
-    static char empty[] = "";
-    for (int64_t i = 0; i < argc; ++i)
-        slots[i] = (values && values[i]) ? values[i] : empty;
-    return handle;
-}
-
-// ---------------------------------------------------------------------------
-// Runtime symbols.
-// ---------------------------------------------------------------------------
+function<int64> vec_ptr(string*: pointer) {
+    inline__asm__(mov rax, rdi
+                  leave
+                  ret);
+};
 
 function<int64> vec_create(int64: elemSize) {
-    return vec_rt_create(elemSize);
+    if (elemSize < 1 || elemSize > 16)
+        vec_fail("Vector: element size must be between 1 and 16 bytes");
+    int64 handle = vec_alloc(32);
+    vec_store8(string*: handle, 0, 0);
+    vec_store8(string*: handle, 8, 0);
+    vec_store8(string*: handle, 16, elemSize);
+    vec_store8(string*: handle, 24, 0);
+    return handle;
+};
+
+function<int64> vec_reserve(int64: handle, int64: needed) {
+    if (handle == 0) vec_fail("Vector: null handle");
+    int64 capacity = vec_load8(string*: handle, 8);
+    if (needed <= capacity) return handle;
+    int64 grown = capacity;
+    if (grown <= 0) grown = 8;
+    while (grown < needed) {
+        if (grown > 33554432) {
+            grown = 67108864;
+            break;
+        }
+        grown = grown * 2;
+    };
+    int64 elemSize = vec_load8(string*: handle, 16);
+    if (grown > 67108864 / elemSize) vec_fail("Vector is too large");
+    int64 length = vec_load8(string*: handle, 0);
+    int64 oldData = vec_load8(string*: handle, 24);
+    int64 newData = vec_alloc(grown * elemSize);
+    vec_copy(string*: newData, string*: oldData, length * elemSize);
+    vec_store8(string*: handle, 8, grown);
+    vec_store8(string*: handle, 24, newData);
+    return handle;
 };
 
 function<int64> vec_push(int64: handle) {
-    return vec_rt_push(handle);
+    if (handle == 0) vec_fail("Vector: null handle");
+    int64 length = vec_load8(string*: handle, 0);
+    if (length >= 67108864) vec_fail("Vector is too large");
+    vec_reserve(handle, length + 1);
+    int64 elemSize = vec_load8(string*: handle, 16);
+    int64 data = vec_load8(string*: handle, 24);
+    vec_store8(string*: handle, 0, length + 1);
+    return data + length * elemSize;
 };
 
 function<int64> vec_at(int64: handle, int64: index) {
-    return vec_rt_at(handle, index);
+    if (handle == 0) vec_fail("Vector: null handle");
+    int64 length = vec_load8(string*: handle, 0);
+    if (index < 0 || index >= length) vec_fail("Vector: index out of range");
+    int64 elemSize = vec_load8(string*: handle, 16);
+    int64 data = vec_load8(string*: handle, 24);
+    return data + index * elemSize;
 };
 
 function<int64> vec_length(int64: handle) {
-    return vec_rt_length(handle);
+    if (handle == 0) return 0;
+    return vec_load8(string*: handle, 0);
 };
 
 function<int64> vec_extend(int64: handle, int64: index) {
-    return vec_rt_extend(handle, index);
+    if (handle == 0) vec_fail("Vector: null handle");
+    if (index < 0 || index >= 67108864) vec_fail("Vector: index out of range");
+    vec_reserve(handle, index + 1);
+    int64 length = vec_load8(string*: handle, 0);
+    int64 elemSize = vec_load8(string*: handle, 16);
+    int64 data = vec_load8(string*: handle, 24);
+    if (index >= length) {
+        int64 count = index + 1 - length;
+        vec_zero(string*: (data + length * elemSize), count * elemSize);
+        vec_store8(string*: handle, 0, index + 1);
+    }
+    return data + index * elemSize;
 };
 
 function<int64> args_create(int64: argc, string*: argv) {
-    return vec_rt_args_create(argc, argv);
+    if (argc < 0) argc = 0;
+    if (argc > 67108864) vec_fail("argv: too many arguments");
+    int64 handle = vec_create(8);
+    vec_reserve(handle, argc);
+    vec_store8(string*: handle, 0, argc);
+    int64 data = vec_load8(string*: handle, 24);
+    int64 emptyText = vec_ptr(string*: "");
+    int64 index = 0;
+    while (index < argc) {
+        int64 value = 0;
+        if (int64: argv != 0) value = vec_load8(argv, index * 8);
+        if (value == 0) value = emptyText;
+        vec_store8(string*: data, index * 8, value);
+        index += 1;
+    };
+    return handle;
 };
