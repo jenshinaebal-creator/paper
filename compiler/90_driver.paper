@@ -20,6 +20,28 @@ function<string> drv_library_dir() {
     return "/lib/paper";
 };
 
+function<string> drv_self_dir() {
+    CmdResult result = u_capture("readlink -f /proc/self/exe");
+    if (result.status != 0) return ".";
+    string path = u_trim(result.text);
+    if (path == "") return ".";
+    return u_dirname(path);
+};
+
+// The default runtime is the Paper-hosted object built next to the compiler
+// (or installed in the library store). `--runtime`/PAPER_RUNTIME override it.
+function<string> drv_default_runtime() {
+    string configured = u_env("PAPER_RUNTIME");
+    if (configured != "") return configured;
+    string candidate = drv_self_dir() + "/paper_runtime.o";
+    if (u_file_exists(candidate) == 1) return candidate;
+    candidate = "runtime/paper_runtime.o";
+    if (u_file_exists(candidate) == 1) return candidate;
+    candidate = drv_library_dir() + "/paper_runtime.o";
+    if (u_file_exists(candidate) == 1) return candidate;
+    return "";
+};
+
 function<Vector<string>> drv_search_dirs(string: sourcePath) {
     Vector<string> dirs;
     dirs.append(u_realpath(drv_library_dir()));
@@ -100,9 +122,12 @@ function<string> drv_compile_to_executable(Ctx: c, string: sourcePath, string: e
                                            string: runtimeObject) {
     string assembly = gen_generate(c);
     string assemblyPath = directory + "/program.s";
-    string runtimePath = directory + "/paper_runtime.cpp";
     u_write_file_text(assemblyPath, assembly);
-    if (runtimeObject == "") u_write_file_text(runtimePath, embedded_runtime_source());
+
+    if (runtimeObject == "") runtimeObject = drv_default_runtime();
+    if (runtimeObject == "")
+        u_fatal("runtime object not found (build it with 'make compiler' or " +
+                "'make runtime', set PAPER_RUNTIME, or pass --runtime <object>)");
 
     string compiler = u_compiler_command();
     string bridgeObject = "";
@@ -132,8 +157,7 @@ function<string> drv_compile_to_executable(Ctx: c, string: sourcePath, string: e
 
     string command = u_shell_quote(compiler) + " -O2 -std=c++17 -o " +
                      u_shell_quote(exePath) + " " + u_shell_quote(assemblyPath);
-    if (runtimeObject == "") command = command + " " + u_shell_quote(runtimePath);
-    else command = command + " " + u_shell_quote(runtimeObject);
+    command = command + " " + u_shell_quote(runtimeObject);
     if (bridgeObject != "") command = command + " " + u_shell_quote(bridgeObject);
     int64 index = 0;
     while (index < linkObjects.length()) {
@@ -185,7 +209,7 @@ function<int> drv_command_build(Ctx: c, string: input, string: output, int: keep
     if (exePath == "") exePath = u_default_output(input);
     drv_compile_to_executable(c, input, exePath, directory, c.linkObjectsVec,
                               c.libraries, runtimeObject);
-    if (keep == 1) u_write_err("paper: kept assembly and runtime in " + directory + "\n");
+    if (keep == 1) u_write_err("paper: kept assembly in " + directory + "\n");
     else u_remove_dir(directory);
     return 0;
 };

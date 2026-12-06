@@ -135,7 +135,7 @@ poll cap.
 There are three places to reconcile:
 
 ```sh
-grep -n 'kVersion' src/main.cpp
+grep -n '2\.0\.0' compiler/90_driver.paper
 ./paper --version
 grep -n 'Paper [0-9]' docs.html README.md
 ```
@@ -243,7 +243,7 @@ Symptom found while wiring this skill: `paper --version` printed 0.11.0,
 `docs.html`'s eyebrow said 0.11.0, and the footer still said 0.10.0.
 
 ```sh
-grep -n 'kVersion' src/main.cpp
+grep -n '2\.0\.0' compiler/90_driver.paper
 ./paper --version
 grep -n 'Paper [0-9]' docs.html
 ```

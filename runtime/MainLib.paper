@@ -221,9 +221,56 @@ function<void> rt_fail(string: message) {
     rt_exit(1);
 };
 
+// Bump allocator over 64 MiB mmap arenas. `rt_alloc_raw` returns a pointer or
+// a negative errno; `rt_alloc` turns failure into the fail-closed runtime
+// error. The arena state lives in .comm symbols because Paper has no globals.
+function<int64> rt_alloc_raw(int64: size) {
+    inline__asm__(.comm rt_heap_ptr,8,8
+                  .comm rt_heap_end,8,8
+                  mov rax, qword ptr [rip+rt_heap_ptr]
+                  test rax, rax
+                  je .Lrt_alloc_new
+                  lea rdx, [rax+rdi]
+                  add rdx, 15
+                  and rdx, -16
+                  mov rcx, qword ptr [rip+rt_heap_end]
+                  cmp rdx, rcx
+                  jbe .Lrt_alloc_take
+                  .Lrt_alloc_new:
+                  push rdi
+                  mov rsi, 67108864
+                  cmp rdi, 67108848
+                  jbe .Lrt_alloc_map
+                  lea rsi, [rdi+16]
+                  .Lrt_alloc_map:
+                  mov rax, 9
+                  xor edi, edi
+                  mov rdx, 3
+                  mov r10, 0x22
+                  mov r8, -1
+                  xor r9d, r9d
+                  syscall
+                  pop rdi
+                  test rax, rax
+                  js .Lrt_alloc_fail
+                  mov qword ptr [rip+rt_heap_ptr], rax
+                  lea rcx, [rax+rsi]
+                  mov qword ptr [rip+rt_heap_end], rcx
+                  .Lrt_alloc_take:
+                  lea rdx, [rax+rdi]
+                  add rdx, 15
+                  and rdx, -16
+                  mov qword ptr [rip+rt_heap_ptr], rdx
+                  leave
+                  ret
+                  .Lrt_alloc_fail:
+                  leave
+                  ret);
+};
+
 function<int64> rt_alloc(int64: size) {
     if (size <= 0) size = 1;
-    int64 pointer = rt_mmap(size);
+    int64 pointer = rt_alloc_raw(size);
     if (pointer < 0) rt_fail("out of memory");
     return pointer;
 };

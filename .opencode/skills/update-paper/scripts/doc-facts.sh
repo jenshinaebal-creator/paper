@@ -11,7 +11,7 @@ cd "$root"
 section() { printf '\n== %s\n' "$1"; }
 
 section "compiler version"
-grep -n 'kVersion' src/main.cpp | head -3
+grep -n '2\.0\.0' compiler/90_driver.paper | head -3
 if [ -x ./paper ]; then
     ./paper --version
 else
@@ -22,17 +22,15 @@ section "CLI usage"
 if [ -x ./paper ]; then
     ./paper --help
 else
-    sed -n '/void usage()/,/^}/p' src/main.cpp
+    printf 'paper binary not built (run make)\n'
 fi
 
 section "builtin imports"
-awk '/bool isBuiltinLibraryName/,/^}/' src/library.cpp |
-    grep -o 'name == "[^"]*"' | sed 's/name == "//;s/"//'
+grep -o 'name == "[^"]*"' compiler/70_library.paper | sed 's/name == "//;s/"//' | sort -u
 
 section "library metadata version and keys"
-grep -n 'paperlib [12]' src/main.cpp src/library.cpp | head -3
-awk '/std::string libraryMetadata/,/^}/' src/main.cpp |
-    grep -o 'out << "[a-z]*' | sed 's/out << "//' | sort -u
+grep -n 'paperlib [12]' compiler/*.paper | head -3
+grep -o 'append_string("[a-z]* ' compiler/90_driver.paper | sed 's/append_string("//' | sort -u
 
 section "doc version stamps"
 grep -n 'Paper [0-9][0-9.]*' docs.html README.md 2>/dev/null || true

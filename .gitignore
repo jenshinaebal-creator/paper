@@ -6,3 +6,6 @@ a.out
 
 # Generated paper-hosted compiler build products.
 compiler/.build/
+
+# The bootstrap seed ships with its runtime object.
+!compiler/bootstrap/paper_runtime.o

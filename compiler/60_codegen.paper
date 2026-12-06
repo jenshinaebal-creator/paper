@@ -1,5 +1,5 @@
 // Paper 2.0.0 compiler — x86-64 code generation. The emitted assembly mirrors
-// the C++ stage0 output instruction for instruction so the ABI, stack frames
+// the 1.0.0 output instruction for instruction so the ABI, stack frames
 // and ABI quirks stay identical.
 
 function<string> gen_hex64(int64: value) {

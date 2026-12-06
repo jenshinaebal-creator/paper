@@ -6,10 +6,11 @@ description: Write, edit and debug Paper (.paper) programs — the statically ty
 # Paper
 
 Paper is a small statically typed, compiled language (x86-64 Linux target). The
-2.0.0 compiler is written in Paper and lives in `compiler/`; the frozen C++17
-compiler in `src/` is stage0 and the oracle (`./paper` after `make`). Both lex,
-parse, type-check and emit GNU `as` Intel-syntax assembly, then link with a
-runtime object; there is no interpreter and no bytecode.
+compiler and runtime are written in Paper: the compiler lives in `compiler/`
+and is installed as `./paper` by `make`; the runtime lives in `runtime/` and is
+built into `paper_runtime.o` next to it. The compiler lexes, parses, type-checks
+and emits GNU `as` Intel-syntax assembly, then links the runtime object with
+`g++`; there is no interpreter and no bytecode.
 
 Syntax is C-like but deliberately narrower: **no `for`, no `++`/`--`, no
 ternary, no `do`/`switch`, no arrays, no global variables, no top-level
@@ -55,8 +56,8 @@ Rules for the edit:
 ## Workflow
 
 ```sh
-make                                   # build ./paper (stage0 compiler)
-make compiler                          # build compiler/.build/paperc (2.0.0)
+make                                   # build ./paper and ./paper_runtime.o
+make compiler                          # same target, rebuilds ./paper
 ./paper check prog.paper               # lex + parse + type-check — run this first
 ./paper run prog.paper -- arg1 arg2    # compile to a temp exe and run it
 ./paper build prog.paper -o prog && ./prog
@@ -65,8 +66,8 @@ make compiler                          # build compiler/.build/paperc (2.0.0)
 PAPER_LIBDIR=/tmp/paper-libs ./paper run app.paper
 make runtime                           # optional Paper-hosted runtime object
 ./paper run app.paper --runtime runtime/paper_runtime.o
-PAPER_BIN=compiler/.build/paperc ./tests/run.sh
-./tests/differential.sh ./paper compiler/.build/paperc
+PAPER_BIN=./paper ./tests/run.sh
+./tests/differential.sh ./paper compiler/bootstrap/paper
 make test                              # end-to-end suite
 ./install.sh                           # compiler + bundled libraries
 ```
@@ -77,10 +78,11 @@ accept `--library`; `build`/`run` compile the C bridge, while `check`/`asm` only
 validate C signatures.
 
 Target and toolchain: Linux x86-64, `g++` + GNU `as` on `PATH` at compile time,
-libc/libstdc++ for generated executables. `PAPER_CXX` overrides the C++ driver;
-`PAPER_LIBDIR`/`PAPER_LIBPATH` control library storage and search. The 2.0.0
-compiler is built by `compiler/build.sh` with `PAPER`/`BUILD_DIR`/`OUT`; stage0
-is required, and `compiler/README.md` records the stage1→stage3 bootstrap.
+libc/libstdc++ for generated executables. `PAPER_CXX` overrides the linker
+driver; `PAPER_LIBDIR`/`PAPER_LIBPATH` control library storage and search. The
+compiler is built by `compiler/build.sh` with `PAPER`/`BUILD_DIR`/`OUT`;
+`compiler/bootstrap/paper` is the checked-in seed for clean checkouts, and
+`compiler/README.md` records the bootstrap chain.
 
 ## Minimal valid program
 

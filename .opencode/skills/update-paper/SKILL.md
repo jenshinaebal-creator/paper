@@ -24,7 +24,7 @@ in `paper-library` and a short pointer in `paper`.
 
 Read in this order and treat conflicts as findings:
 
-1. **Behavior** — `./paper` itself, `src/*`, `tests/` fixtures. This is what
+1. **Behavior** — `./paper` itself, `compiler/*.paper`, `runtime/*.paper`, `tests/` fixtures. This is what
    users will experience. A claim in any document that behavior contradicts is
    a doc bug, not a new fact.
 2. **`AGENTS.md`** — the living specification and repo map.
@@ -49,7 +49,7 @@ Default deliverable is **edits to the two skill directories only**:
 .opencode/skills/paper-library/references/{build-and-link,export-surface,recipes}.md
 ```
 
-Do not edit `src/`, `tests/`, `docs.html`, `README.md`, `AGENTS.md`,
+Do not edit `compiler/`, `tests/`, `docs.html`, `README.md`, `AGENTS.md`,
 `install.sh`, `examples/` or `makefile` unless the ticket says to sync docs or
 fix the compiler. Exception: an unambiguous stale version stamp (`docs.html`
 footer vs `paper --version`) may be corrected in place and named in the report.
@@ -216,7 +216,8 @@ If the ticket includes "sync the docs too", add this layer after skill edits:
 1. Update `AGENTS.md` first (spec), then `README.md` (guide), then
    `docs.html` (reference), then `examples/README.md` if example coverage
    changed.
-2. Keep the version string in `src/main.cpp` (`kVersion`), the docs eyebrow and
+2. Keep the version string in `compiler/90_driver.paper` (usage and
+   `--version`), the docs eyebrow and
    the docs footer equal. Grep for old versions after editing.
 3. Re-run `make test`; docs changes do not excuse a red suite.
 4. Only then commit/ship.

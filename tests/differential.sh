@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
-# Differential harness: stage0 (the C++ oracle) vs the Paper-hosted compiler.
+# Differential harness: bootstrap seed / baseline vs current Paper compilers.
 #
 # For every test program, both compilers compile and run it; stdout, stderr and
 # exit status must match byte for byte. For every error case both compilers must
 # reject it with the same bytes. For libraries, each compiler builds its own
 # object store and the consumers run against it.
 #
-#   tests/differential.sh [stage0] [stageN...]
+#   tests/differential.sh [baseline] [stageN...]
 #
 # `paper asm` output is also compared for every case and library: the generated
 # assembly and `.paper_exports` metadata must be identical, not merely behave
-# the same.
+# the same. With no arguments the baseline is ./paper and the stage list is the
+# checked-in bootstrap seed.
 set -u
 
 cd "$(dirname "$0")/.."
@@ -19,7 +20,7 @@ stage0=${1:-./paper}
 shift || true
 stages=("$@")
 if [[ ${#stages[@]} -eq 0 ]]; then
-    stages=(compiler/.build/paperc compiler/.build/paperc2 compiler/.build/paperc3)
+    stages=(compiler/bootstrap/paper)
 fi
 for stage in "${stages[@]}"; do
     if [[ ! -x "$stage" ]]; then

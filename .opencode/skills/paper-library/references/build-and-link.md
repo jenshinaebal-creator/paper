@@ -1,8 +1,10 @@
 # Paper libraries — build, search, link and metadata
 
-Everything here is implemented in this repo: `src/main.cpp` (driver),
-`src/codegen.cpp` (exported symbols), `src/library.cpp` (ELF reader, metadata,
-resolver), `src/cffi.cpp` (C bridge), `src/sema.cpp` (import visibility).
+Everything here is implemented in this repo: `compiler/90_driver.paper`
+(driver and metadata writer), `compiler/60_codegen.paper` (exported symbols),
+`compiler/70_library.paper` (ELF reader, metadata, resolver),
+`compiler/80_cffi.paper` (C bridge), `compiler/50_sema.paper` +
+`compiler/55_sema_expr.paper` (import visibility).
 
 ## What a library is
 
@@ -95,7 +97,7 @@ import time.
 
 ## Metadata format (`paperlib 2`)
 
-Emitted by `libraryMetadata()` in `src/main.cpp`, in this order: header, name,
+Emitted by `drv_library_metadata()` in `compiler/90_driver.paper`, in this order: header, name,
 imports, constants, functions, structs, methods, clibs.
 
 ```text
@@ -116,7 +118,7 @@ method Counter get int64
 clib m
 ```
 
-Rules the reader enforces (`parseLibraryMetadata` in `src/library.cpp`):
+Rules the reader enforces (`lib_read_object` in `compiler/70_library.paper`):
 
 * First non-empty line must be `paperlib 1` or `paperlib 2`; `const` requires 2.
 * Exactly one `name`; it must be an identifier and must equal the import name.

@@ -63,7 +63,7 @@ const int K_GE = 46;
 const int K_ANDAND = 47;
 const int K_OROR = 48;
 
-// Type kinds (mirror src/types.h).
+// Type kinds (mirror the 1.0.0 type model).
 const int T_VOID = 0;
 const int T_BOOL = 1;
 const int T_INT8 = 2;

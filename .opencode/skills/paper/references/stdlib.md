@@ -474,7 +474,8 @@ with a message when no display exists, so it builds and runs headless.
 `runtime/` re-implements the runtime in Paper:
 
 ```sh
-make runtime                       # runtime/paper_runtime.o
+make runtime                       # rebuild runtime/paper_runtime.o
+./paper run app.paper              # uses the default runtime object
 ./paper run app.paper --runtime runtime/paper_runtime.o
 ```
 
@@ -487,11 +488,12 @@ Paper plus `inline__asm__` Linux x86-64 syscalls (`read`, `write`, `open`,
 fail-closed error text. They are compiled with `--runtime-symbols` (asm names
 `paper_<name>`) and merged with `ld -r` by `runtime/build.sh`. Byte/tag work
 uses inline assembly; inline-assembly shims preserve the two-word dynamic
-return. The C++ runtime in `src/runtime.cpp` remains the default;
-`make test` builds the Paper runtime and runs a representative slice. Known
-gaps: the Paper runtime does not free, `%g` uses six significant digits,
-`parse_int` rejects `"-9223372036854775808"`, and C `stdio` output can be
-flushed after Paper output in a mixed `--runtime` program.
+return. The merged runtime object is written next to the compiler and linked
+by default; `--runtime`/`PAPER_RUNTIME` select another object. `make test`
+builds the same runtime and runs a representative slice. Known gaps: the
+runtime does not free, `%g` uses six significant digits, and `parse_int`
+rejects `"-9223372036854775808"`. Embedded C output keeps program order because
+the generated bridge makes C `stdout`/`stderr` unbuffered.
 
 ## install.sh
 

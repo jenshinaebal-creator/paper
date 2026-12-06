@@ -11,8 +11,8 @@
 # /lib/paper/math.o and is imported with <IMPORT>math<IMPORT>.
 #
 # The Paper-hosted runtime in runtime/ is compiled with --runtime-symbols and
-# merged into /lib/paper/paper_runtime.o for `paper build/run --runtime`. It is
-# not an importable library; the C++ runtime remains the default.
+# merged into /lib/paper/paper_runtime.o. It is the default runtime linked by
+# `paper build/run`; it is not an importable Paper library.
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -87,7 +87,7 @@ if [ -d "$root/runtime" ]; then
         if ! PAPER_LIBDIR="$staging" "$bindir/paper" compile \
             "$root/runtime/$name.paper" --library --runtime-symbols \
             -o "$staging/$name.o" >/dev/null 2>&1; then
-            printf '    %s failed, keeping the C++ runtime only\n' "$name" >&2
+            printf '    %s failed\n' "$name" >&2
             runtime_ok=0
             break
         fi

@@ -25,8 +25,8 @@ Language syntax: see the `paper` skill. This skill covers the packaging layer.
 
 ## Fast path (verified, no root)
 
-`compiler/` hosts the 2.0.0 compiler; the commands below work with either
-`./paper` (stage0) or `PAPER_BIN=compiler/.build/paperc`.
+`compiler/` hosts the compiler; `make` builds `./paper` and its runtime object.
+The commands below work with `./paper` or any bootstrap stage.
 
 ```sh
 cd /tmp/paper-work

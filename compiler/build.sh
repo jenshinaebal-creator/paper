@@ -1,24 +1,39 @@
 #!/usr/bin/env bash
-# Build the Paper-hosted compiler.
+# Build the Paper compiler and the Paper-hosted runtime.
 #
-#   PAPER=./paper compiler/build.sh        # stage0 builds stage1
-#   PAPER=compiler/.build/paperc compiler/build.sh
+#   ./compiler/build.sh                    # self-hosted build using ./paper,
+#                                          # or compiler/bootstrap/paper on a
+#                                          # clean checkout
+#   PAPER=compiler/.build/paperc ./compiler/build.sh
 #
-# BUILD_DIR and OUT select the scratch directory and output binary.
+# BUILD_DIR and OUT select the scratch directory and output binary. The merged
+# runtime object is written next to the compiler as paper_runtime.o, which is
+# where the driver looks for its default runtime.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-paper_bin=${PAPER:-$root/paper}
 build_dir=${BUILD_DIR:-$root/compiler/.build}
 out=${OUT:-$build_dir/paperc}
 
+paper_bin=${PAPER:-}
+if [[ -z "$paper_bin" ]]; then
+    if [[ -x "$root/paper" ]]; then
+        paper_bin=$root/paper
+    elif [[ -x "$root/compiler/bootstrap/paper" ]]; then
+        paper_bin=$root/compiler/bootstrap/paper
+    else
+        echo "compiler/build.sh: no bootstrap compiler found" >&2
+        echo "expected ./paper or compiler/bootstrap/paper (set PAPER=...)" >&2
+        exit 1
+    fi
+fi
+
 if [[ ! -x "$paper_bin" ]]; then
-    echo "compiler/build.sh: stage0 compiler not found at $paper_bin" >&2
-    echo "run 'make' (or set PAPER=...) first" >&2
+    echo "compiler/build.sh: compiler not executable: $paper_bin" >&2
     exit 1
 fi
 
-mkdir -p "$build_dir"
+mkdir -p "$build_dir" "$(dirname "$out")"
 
 modules=(
     compiler/00_prelude.paper
@@ -40,23 +55,19 @@ for module in "${modules[@]}"; do
     printf '\n' >>"$build_dir/compiler.paper"
 done
 
-# The default runtime is still the C++ runtime object embedded by stage0; copy
-# its raw source string into the compiler so `paper build` is self-contained.
-python3 - "$root/src/runtime.cpp" >"$build_dir/embedded_runtime.paper" <<'PY'
-import sys
-
-path = sys.argv[1]
-text = open(path, "r", encoding="utf-8").read()
-start_marker = 'R"PAPER_RUNTIME('
-start = text.index(start_marker) + len(start_marker)
-end = text.index(')PAPER_RUNTIME"', start)
-body = text[start:end]
-escaped = body.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
-sys.stdout.write("function<string> embedded_runtime_source() {\n")
-sys.stdout.write('    return "' + escaped + '";\n')
-sys.stdout.write("};\n")
-PY
-cat "$build_dir/embedded_runtime.paper" >>"$build_dir/compiler.paper"
-
 "$paper_bin" build "$build_dir/compiler.paper" -o "$out"
-echo "paper: wrote $out"
+
+# Build the runtime with the compiler we just produced, then merge the four
+# objects into the single `--runtime` object the driver links by default.
+runtime_dir=$(cd "$(dirname "$out")" && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+for file in MainLib StdFileIO Rnd_O Vector; do
+    PAPER_LIBDIR="$tmp" "$out" compile "$root/runtime/$file.paper" --library \
+        --runtime-symbols -o "$tmp/$file.o"
+done
+ld -r -o "$runtime_dir/paper_runtime.o" "$tmp/MainLib.o" "$tmp/StdFileIO.o" \
+    "$tmp/Rnd_O.o" "$tmp/Vector.o"
+
+echo "paper: wrote $out and $runtime_dir/paper_runtime.o"

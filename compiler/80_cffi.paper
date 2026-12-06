@@ -106,6 +106,7 @@ function<string> cffi_build(Ctx: c, string: prefix, int: publicBodies) {
     cffi_add(out, "#include <stddef.h>\n");
     cffi_add(out, "#include <string.h>\n");
     cffi_add(out, "#include <stdbool.h>\n");
+    cffi_add(out, "#include <stdio.h>\n");
 
     Vector<string> headers;
     int64 index = 0;
@@ -123,6 +124,13 @@ function<string> cffi_build(Ctx: c, string: prefix, int: publicBodies) {
         index += 1;
     };
     cffi_add(out, "\n");
+
+    // Paper writes through raw syscalls. Make the C streams unbuffered so C
+    // output produced by embedded functions keeps its program order.
+    cffi_add(out, "static void __attribute__((constructor)) paper_unbuffer_stdio(void) {\n");
+    cffi_add(out, "    setvbuf(stdout, NULL, _IONBF, 0);\n");
+    cffi_add(out, "    setvbuf(stderr, NULL, _IONBF, 0);\n");
+    cffi_add(out, "}\n\n");
 
     cffi_add(out, "static float paper_c_float_from_bits(long long bits) {\n");
     cffi_add(out, "    float value;\n");

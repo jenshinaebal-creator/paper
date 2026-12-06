@@ -1,27 +1,25 @@
-CXX ?= g++
-CXXFLAGS ?= -std=c++17 -O2 -Wall -Wextra -Wpedantic
-LDFLAGS ?=
+# Paper 2.0.0 — the compiler and runtime are written in Paper.
+#
+# `make` rebuilds ./paper with the compiler itself when one is present, or with
+# the checked-in bootstrap seed on a clean checkout. `compiler/build.sh` also
+# builds the merged Paper runtime object next to the binary (paper_runtime.o),
+# which is the default runtime linked into new programs.
 
-SRC := $(wildcard src/*.cpp)
-OBJ := $(SRC:.cpp=.o)
-HDR := $(wildcard src/*.h)
+PAPER_SOURCES := $(wildcard compiler/*.paper) compiler/build.sh compiler/bootstrap/paper
 
-paper: $(OBJ)
-	$(CXX) $(CXXFLAGS) -o $@ $(OBJ) $(LDFLAGS)
+paper: $(PAPER_SOURCES)
+	OUT=./paper ./compiler/build.sh
 
-%.o: %.cpp $(HDR)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
-
-clean:
-	rm -f paper $(OBJ)
+compiler: paper
 
 test: paper
 	./tests/run.sh
 
-compiler: paper
-	./compiler/build.sh
-
 runtime: paper
 	./runtime/build.sh
+
+clean:
+	rm -f paper paper_runtime.o
+	rm -rf compiler/.build
 
 .PHONY: clean test compiler runtime
