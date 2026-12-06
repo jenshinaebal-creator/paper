@@ -24,7 +24,7 @@ namespace {
 
 using namespace paper;
 
-const char *kVersion = "2.0.0";
+const char *kVersion = "1.0.0";
 
 void usage() {
     std::cout
