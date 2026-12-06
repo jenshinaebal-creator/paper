@@ -1,0 +1,234 @@
+---
+name: paper-library
+description: Build, export, test and ship a Paper library — one `.paper` file compiled to a relocatable `.o` with `paper compile --library`, imported by basename with `<IMPORT>Name<IMPORT>`. Use when packaging Paper code for reuse, designing an exported function/struct/class surface, embedding C or inline asm in a library, building dependency chains, writing a consumer executable, or debugging library name, metadata, link and import errors.
+---
+
+# Paper libraries
+
+A Paper library is **one source file → one ELF64 relocatable `.o`**. There are no
+source modules, no header files and no linker scripts for Paper code. The
+consumer writes `<IMPORT>Name<IMPORT>` and the compiler reads `Name.o`'s
+`.paper_exports` section for signatures, struct layouts and methods.
+
+The deal:
+
+* **Everything public.** Every non-builtin function in the file is exported.
+  There is no private function, no namespace, no dead-code strip.
+* **Import name = object basename.** `geo.paper` → `geo.o` → `<IMPORT>geo<IMPORT>`.
+* **No `main`.** Library mode rejects it; zero functions is legal but pointless.
+* **Runtime is not linked.** The `.o` keeps `paper_*` runtime symbols undefined
+  until a consumer executable links against it.
+* **Rebuild after compiler changes.** Metadata is `paperlib 1`; objects from
+  older builds are rejected at import.
+
+Language syntax: see the `paper` skill. This skill covers the packaging layer.
+
+## Fast path (verified, no root)
+
+```sh
+cd /tmp/paper-work
+export PAPER_LIBDIR=/tmp/paper-libs                # store for output AND search
+
+/path/to/paper check geo.paper --library           # type-check library mode
+/path/to/paper compile geo.paper --library         # -> $PAPER_LIBDIR/geo.o
+readelf -p .paper_exports $PAPER_LIBDIR/geo.o      # verify the exported surface
+
+/path/to/paper run app.paper                       # consumer: <IMPORT>geo<IMPORT>
+```
+
+`PAPER_LIBDIR` defaults to `/lib/paper` (often root-owned). Always set it in
+tests and CI so a build never needs `sudo` and never pollutes the real store.
+
+## The two files
+
+Library `geo.paper`:
+
+```paper
+<IMPORT>MainLib<IMPORT>
+
+struct Vec2 {
+    int x = 0;
+    int y = 0;
+    function<int> sum() {
+        return x + y;
+    }
+}
+
+class Stack {
+private int64 depth = 0;
+public function<int64> push() {
+    depth = depth + 1;
+    return depth;
+}
+}
+
+function<int64> geo_sum(Vec2*: point) {
+    return point.x + point.y;
+}
+```
+
+Consumer `app.paper` — the structs arrive from metadata, never redeclare them:
+
+```paper
+<IMPORT>MainLib<IMPORT>
+<IMPORT>geo<IMPORT>
+
+function<int> main() {
+    Vec2 v;
+    v.x = 4;
+    v.y = 5;
+    print(v.sum());        // 9
+    print(geo_sum(v));     // 9
+    Stack s;
+    print(s.push());       // 1
+    print(s.push());       // 2
+    return 0;
+};
+```
+
+## Golden rules
+
+1. **Name the file for the import.** Basename must be a Paper identifier and
+   must not be `MainLib`, `StdFileIO`, `Rnd_O`, `Vector`, `assembly`. The compiler
+   refuses reserved names.
+2. **Prefix public functions.** `math_abs`, `geo_sum`, `json_parse` — because
+   every function is exported and a clash with a consumer or another library is
+   a hard `duplicate function` error. Struct/class names collide the same way.
+3. **No `main`, no top-level statements.** Only imports, functions, structs and
+   classes. Shared state lives in struct/class instances passed as handles.
+4. **Struct/class layout is exported; field defaults are not.** A consumer's
+   `Vec2 v;` starts zeroed even when the library declared defaults. Provide an
+   exported `init(...)` method instead of trusting defaults across the boundary.
+5. **Field privacy is exported; method privacy is not.** Imported private fields
+   stay private. Every imported method is callable from outside.
+6. **Methods resolve through their owning type in source** (`v.sum()`), but
+   metadata records them twice: as `fn` lines with the hidden `this` as the
+   first parameter type, and as `method` lines without it. Their symbols are
+   `paper_m_<Type>_<name>`, so two types can both define `push`.
+7. **Direct imports only are visible.** A → B → C: A's consumer can import A and
+   call A's functions; to call C's functions it also writes `<IMPORT>C<IMPORT>`.
+   The C object still links transitively through B.
+8. **C and inline asm work in libraries.** The C bridge is merged with `ld -r`
+   into the same `.o`, wrapper symbols are prefixed `paper_cwrap_<Library>_…`,
+   and every `<C_LIB>` becomes `clib` metadata so the consumer links it without
+   knowing the header.
+9. **A consumer cannot see bodies.** Design the exported signatures as the
+   contract; changing a struct layout or signature requires rebuilding every
+   consumer.
+10. **One library, one concern.** Composition beats a monolith: small
+    dependency-chained objects are cheap to rebuild and test.
+
+## Build → verify → consume
+
+```sh
+# 1. static check in library mode
+paper check lib.paper --library
+
+# 2. build into a scratch store (never /lib/paper in tests)
+PAPER_LIBDIR=/tmp/paper-libs paper compile lib.paper --library
+PAPER_LIBDIR=/tmp/paper-libs paper compile lib.paper --library -o /tmp/paper-libs/lib.o
+
+# 3. inspect the contract
+readelf -p .paper_exports /tmp/paper-libs/lib.o
+readelf -S /tmp/paper-libs/lib.o | grep paper_exports
+nm -g /tmp/paper-libs/lib.o | grep ' T paper_'
+
+# 4. consumer
+PAPER_LIBDIR=/tmp/paper-libs paper run app.paper
+
+# 5. regressions
+make test
+```
+
+`paper compile --library --keep` preserves the generated assembly and bridge
+(look for the printed temp directory) when a link step misbehaves.
+
+## Output path rules
+
+| Invocation | Result |
+|---|---|
+| `paper compile geo.paper --library` | `/lib/paper/geo.o` (or `$PAPER_LIBDIR/geo.o`) |
+| `... --library -o geo.o` | bare name, still goes to the library directory |
+| `... --library -o /tmp/lib/geo.o` | path with a directory = explicit override |
+| `... --library -o Renamed.o` | import name becomes `Renamed`, not `geo` |
+
+`PAPER_LIBDIR` changes both where objects are written and where they are found.
+`PAPER_LIBPATH` (colon separated) only adds search directories. Search order:
+`PAPER_LIBDIR`, importing source directory, cwd, `PAPER_LIBPATH`.
+
+## Metadata contract
+
+```text
+paperlib 1
+name geo
+import MainLib
+fn sum int64 Vec2*
+fn push int64 Stack*
+fn geo_sum int64 Vec2*
+struct Vec2 struct 16 x:int64:0,y:int64:8
+struct Stack class 8 depth:int64:0:private
+method Vec2 sum int64
+method Stack push int64
+```
+
+* Every non-builtin function is recorded as `fn` — including methods, whose
+  hidden `this` is the first parameter type. `method` lines repeat the callable
+  signature without `this` and bind it to the owning struct.
+* `struct` records size and every field offset, so the consumer allocates the
+  same layout; `dynamic` fields take 16 bytes, other fields 8.
+* `clib` lines are C libraries the consumer link line must include.
+* Unknown keys, duplicate structs/methods, unaligned sizes and out-of-bounds
+  offsets are hard import errors.
+
+Full details: `references/build-and-link.md`.
+
+## Verification gates
+
+Ship a library only when all of these pass:
+
+- [ ] `paper check lib.paper --library` clean.
+- [ ] `paper compile lib.paper --library` clean; object exists in the store.
+- [ ] `readelf -p .paper_exports lib.o` shows exactly the intended `fn`,
+      `struct`, `method`, `clib` lines and the right `name`.
+- [ ] A source containing `main` compiled with `--library` fails with
+      `'main' is not allowed in a library` (negative test).
+- [ ] A consumer imports the library and calls every exported function and
+      method — including a struct passed to a `T*` parameter.
+- [ ] C-backed library: consumer links without the original header, `nm` shows
+      the prefixed `paper_cwrap_<Library>_<name>` wrapper, `clib` present.
+- [ ] Dependency library: consumer imports the top library only and runs;
+      importing the dependency directly also works when its names are used.
+- [ ] Collision guards fire: consumer redefining an exported function name or a
+      struct name produces the documented diagnostic.
+- [ ] `make test` still passes after any compiler-side change.
+
+## Top failure modes
+
+| Symptom | Cause / fix |
+|---|---|
+| `cannot find Paper library 'x.o'` | Wrong basename, missing `PAPER_LIBDIR`/`PAPER_LIBPATH`, or `-o Renamed.o` renamed it — import must match. |
+| `'main' is not allowed in a library` | Delete `main`; libraries export functions only. |
+| `library name 'Vector' is reserved` | Rename the source and the import. |
+| `library output name 'bad-name' is not a valid Paper identifier` | File basename must be a Paper identifier. |
+| `duplicate function 'x' (conflicts with an imported or runtime library function)` | Prefix the library's exported names. |
+| `struct 'X' from library 'y' conflicts with a struct declared in this file` | Do not redeclare imported structs; use the metadata one. |
+| `unknown function 'x' (did you forget <IMPORT>x<IMPORT>?)` | Dependency functions need their own direct import. |
+| Field values are zero in the consumer though the library set defaults | Defaults are not exported; call an exported `init`. |
+| `undefined reference to 'paper_fn_...'` | Import resolves metadata but object not on the link line — check the store path/`-o` rename. |
+| Consumer prints stale behaviour | Rebuild the library after changing its source; consumers link the old `.o`. |
+
+More diagnostics and recipes: `references/recipes.md`.
+
+## References
+
+* `references/build-and-link.md` — driver pipeline, output/search rules,
+  exported symbols, full `paperlib 1` metadata contract, C bridge merge,
+  `install.sh` integration, `--keep`.
+* `references/export-surface.md` — designing the exported API: naming,
+  versioning, init vs defaults, handle ownership, field/method privacy,
+  errors as values, buffers, C wrappers, inline asm, review checklist.
+* `references/recipes.md` — complete verified libraries (pure functions,
+  struct + init, stateful class, C-backed, dependency chain, inline asm),
+  consumer programs, test harness, exact diagnostics and negative tests.
+* `../update-paper/SKILL.md` — refresh procedure when the compiler, language
+  docs or library metadata change; keeps this skill reconciled with the repo.
