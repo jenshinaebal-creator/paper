@@ -31,7 +31,8 @@ Implemented in this repository:
   with exported function symbols and embedded `.paper_exports` metadata;
   `<IMPORT>Name<IMPORT>` resolves `Name.o` and links it into the consumer.
 * Bundled libraries: `math/` holds the pure-Paper `math` library;
-  `PaperWindow/` holds the X11 window library; `./install.sh` installs
+  `PaperWindow/` holds the X11 window library; `StringMath/` holds the
+  byte-oriented `StringMath` class library; `./install.sh` installs
   `/bin/paper` and compiles every bundled library into `/lib/paper`.
 * Structs and classes: `struct Name { ... }` / `class Name { ... }` with
   `public`/`private` fields and methods, `this`, field defaults, `.` member
@@ -504,6 +505,37 @@ PAPER_LIBDIR=/tmp/libs ./paper compile code.paper --library
 * `install.sh` derives the import name from the source basename, so a new
   `libs/<name>.paper` installs as `<name>.o` with no script change.
 
+### Bundled StringMath library (`StringMath/StringMath.paper`)
+
+* Byte-oriented string helpers exported as one class, `strmath`, and compiled
+  by `./install.sh` into `/lib/paper/StringMath.o`.
+* Import `<IMPORT>StringMath<IMPORT>`, declare `strmath m;`, then call
+  `m.str_get_pos`, `m.substr`, `m.str_find`. An empty class layout is exported
+  as 8 bytes, so the handle allocation is valid.
+* API:
+  * `function<char> str_get_pos(string*: string, int64: pos)` — byte at `pos`,
+    `'\0'` when `pos` is negative or `>= strlen`.
+  * `function<string> substr(string*: string, int: start, int: end)` — fresh
+    copy of the half-open byte range `[start, end)`, both ends clamped to
+    `[0, length]`; `end <= start` yields an empty string.
+  * `function<int> str_find(string*: str, char: c)` — index of the first byte
+    equal to `c`, `-1` when absent.
+* `char` is a signed byte and `string` is NUL-terminated UTF-8, so positions
+  are byte offsets, not code points; multi-byte sequences can be split.
+* Paper cannot index a `string*` or write a byte into an `alloc` buffer, so two
+  embedded C helpers do exactly that: `strmath_char_at` and
+  `strmath_copy_range`. Length, clamping and the search loop stay in Paper.
+  There is no `<C_LIB>` and the consumer never sees the helpers.
+* A null `string*` is rejected by `strlen` (runtime error, exit 1) before any
+  helper runs; the helpers also guard null defensively.
+* Metadata: three `fn` lines (hidden `strmath*` first parameter), one
+  `struct strmath class 8`, three `method` lines. `int` parameters are recorded
+  as `int64`.
+* Tests: `tests/libs/stringmath_consumer.paper` + `.expect` cover in-range and
+  out-of-range reads, clamped/empty substrings, found/absent bytes and a
+  substring of a substring; `tests/run.sh` compiles the library and diffs the
+  consumer output.
+
 ### Bundled PaperWindow library (`PaperWindow/PaperWindow.paper`)
 
 * X11 wrapper compiled by `./install.sh` into `/lib/paper/PaperWindow.o`; the
@@ -659,13 +691,17 @@ __C__function<double> sqrt(double: value);
   `examples/README.md` indexes the examples and argv usage.
 * `math/math.paper`: the bundled pure-Paper math library; `install.sh` compiles
   it to `/lib/paper/math.o`.
+* `StringMath/StringMath.paper`: the bundled byte-string class library;
+  `install.sh` compiles it to `/lib/paper/StringMath.o`, and
+  `tests/libs/stringmath_consumer.paper` exercises the exported methods.
 * `PaperWindow/PaperWindow.paper`: the bundled X11 window library; `install.sh`
   compiles it to `/lib/paper/PaperWindow.o`, and `examples/paperwindow.paper`
   demonstrates exported struct/method use without hanging headless.
 * `install.sh`: builds the compiler, installs `/bin/paper`, and compiles every
-  `math/*.paper`, `libs/*.paper` and `PaperWindow/*.paper` into the library
-  store. `PAPER_BINDIR` and `PAPER_LIBDIR` override the destinations; each step
-  retries through `sudo` only when the direct write is refused.
+  `math/*.paper`, `libs/*.paper`, `PaperWindow/*.paper` and
+  `StringMath/*.paper` into the library store. `PAPER_BINDIR` and
+  `PAPER_LIBDIR` override the destinations; each step retries through `sudo`
+  only when the direct write is refused.
 * `docs.html`: complete self-contained language reference (topics, subtopics,
   grammar, quick reference). Keep it in sync with this file and `README.md`.
 * Build: `make`; test: `make test`; compiler flags: `-std=c++17 -O2 -Wall

@@ -5,10 +5,10 @@
 #   PAPER_BINDIR=... ./install.sh
 #   PAPER_LIBDIR=... ./install.sh
 #
-# Every library source in math/ and libs/ is compiled with --library and copied
-# into the library store. The file basename without .paper is the import name,
-# which is why math/math.paper installs as /lib/paper/math.o and is imported
-# with <IMPORT>math<IMPORT>.
+# Every library source in math/, libs/, PaperWindow/ and StringMath/ is compiled
+# with --library and copied into the library store. The file basename without
+# .paper is the import name, which is why math/math.paper installs as
+# /lib/paper/math.o and is imported with <IMPORT>math<IMPORT>.
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -44,7 +44,7 @@ as_root install -d "$libdir"
 
 # Collect library sources from the bundled directories.
 sources=""
-for dir in math libs PaperWindow; do
+for dir in math libs PaperWindow StringMath; do
     [ -d "$root/$dir" ] || continue
     for src in "$root/$dir"/*.paper; do
         [ -e "$src" ] || continue

@@ -256,6 +256,40 @@ Two limits are deliberate and documented in the source:
   reduction and `log`/`exp`, which the language cannot currently write without
   lying about precision.
 
+### Bundled StringMath library
+
+`StringMath/StringMath.paper` is a byte-string library exported as a class,
+`strmath`, and compiled by `./install.sh` into `/lib/paper/StringMath.o`.
+Paper cannot index a `string*` or write a byte into an `alloc` buffer, so two
+small embedded C helpers do exactly those two operations; length, clamping and
+the search loop stay in Paper, and the consumer never sees the helpers.
+
+```paper
+<IMPORT>MainLib<IMPORT>
+<IMPORT>StringMath<IMPORT>
+
+function<int> main() {
+    strmath m;
+    string text = "the quick brown fox";
+    print(m.str_get_pos(text, 4));  // 'q'
+    print(m.substr(text, 0, 3));    // "the"
+    print(m.str_find(text, 'q'));   // 4
+    print(m.str_find(text, 'z'));   // -1
+    return 0;
+};
+```
+
+| Method | Result |
+|---|---|
+| `char str_get_pos(string* string, int64 pos)` | byte at `pos`; `'\0'` when negative or past the end |
+| `string substr(string* string, int start, int end)` | fresh copy of the half-open byte range `[start, end)`, both ends clamped to `[0, length]`; `end <= start` is empty |
+| `int str_find(string* str, char c)` | index of the first byte equal to `c`, `-1` when absent |
+
+`char` is a signed byte and `string` is NUL-terminated UTF-8, so all positions
+are byte offsets rather than code points: a position can land inside a
+multi-byte sequence. The class must be instantiated (`strmath m;`) because Paper
+has no static methods. A null `string*` is a runtime error via `strlen`.
+
 ### Bundled PaperWindow library
 
 `PaperWindow/PaperWindow.paper` wraps Xlib and is compiled by `./install.sh`

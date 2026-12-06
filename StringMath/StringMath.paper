@@ -1,0 +1,99 @@
+// StringMath -- byte-oriented string operations for Paper.
+//
+// The exported surface is a class, `strmath`. Paper classes hold handle
+// semantics and every method takes the hidden receiver, so a consumer creates
+// one instance and calls methods on it:
+//
+//   <IMPORT>StringMath<IMPORT>
+//   strmath m;
+//   print(m.substr(text, 0, 3));
+//
+// `char` is a signed byte and `string` is NUL-terminated UTF-8, so these
+// functions operate on bytes, not code points: a position may land in the
+// middle of a multi-byte sequence. Callers that need code-point awareness
+// have to decode first.
+//
+// Three C helpers do the two things Paper cannot express on a `string*`:
+// read one byte and copy a byte range into a caller-allocated buffer. All
+// length, clamping and search logic stays in Paper below.
+//
+// Install: ./install.sh   ->  /lib/paper/StringMath.o
+// Import:  <IMPORT>StringMath<IMPORT>
+//
+// Every exported name is prefixed `str_` where the API names one, and the
+// class name itself is the namespace: Paper has no visibility, so a consumer
+// function or struct named `strmath` is the hard duplicate error.
+
+<IMPORT>MainLib<IMPORT>
+
+// Byte at `pos`, no bounds check. The Paper layer validates first; the guard
+// is here so the helper stays safe if it is ever called directly.
+__C__function<char> strmath_char_at(void*: text, int64: pos) {
+    const char *s = (const char *)text;
+    if (!s) return 0;
+    long long n = (long long)strlen(s);
+    if (pos < 0 || pos >= n) return 0;
+    return s[pos];
+}
+
+// Copy the half-open byte range [start, end) plus a NUL terminator into `dst`.
+// `dst` must hold at least end - start + 1 bytes; the Paper layer allocates it
+// and clamps both ends, and the clamps are repeated here defensively.
+__C__function<void> strmath_copy_range(void*: dst, void*: src, int64: start, int64: end) {
+    if (!dst) return;
+    const char *s = (const char *)src;
+    char *d = (char *)dst;
+    if (!s) { d[0] = '\0'; return; }
+    long long n = (long long)strlen(s);
+    long long a = start;
+    long long b = end;
+    if (a < 0) a = 0;
+    if (a > n) a = n;
+    if (b < a) b = a;
+    if (b > n) b = n;
+    long long k = 0;
+    long long i = a;
+    while (i < b) {
+        d[k] = s[i];
+        k = k + 1;
+        i = i + 1;
+    }
+    d[k] = '\0';
+}
+
+class strmath {
+public:
+    // Byte at `pos`, or '\0' when `pos` is negative or past the end.
+    function<char> str_get_pos(string*: string, int64: pos) {
+        int64 n = strlen(string: string);
+        if (pos < 0 || pos >= n) { return '\0'; };
+        return strmath_char_at(void*: string, pos);
+    }
+
+    // Substring of the half-open byte range [start, end). `start` and `end`
+    // are clamped to [0, length]; end <= start yields an empty string. The
+    // result is a fresh allocation, never a view into `string`.
+    function<string> substr(string*: string, int: start, int: end) {
+        int64 n = strlen(string: string);
+        int64 a = start;
+        int64 b = end;
+        if (a < 0) { a = 0; };
+        if (a > n) { a = n; };
+        if (b > n) { b = n; };
+        if (b < a) { b = a; };
+        string out = alloc(b - a + 1);
+        strmath_copy_range(out, void*: string, a, b);
+        return out;
+    }
+
+    // Index of the first byte equal to `c`, or -1 when it does not occur.
+    function<int> str_find(string*: str, char: c) {
+        int64 n = strlen(string: str);
+        int64 i = 0;
+        while (i < n) {
+            if (strmath_char_at(void*: str, i) == c) { return i; };
+            i = i + 1;
+        };
+        return -1;
+    }
+}

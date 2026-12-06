@@ -1117,7 +1117,7 @@ function&lt;int&gt; main() {
       <pre><code>struct mouse {
     int x;
     int y;
-    int sum() {
+    function&lt;int&gt; sum() {
         return x + y;      // bare field means this.x + this.y
     }
 }
@@ -1826,6 +1826,45 @@ function&lt;int&gt; main() {
         <li>Element access is bounds-checked. Growth is capped by the runtime's allocation limit. No GC: vectors live for the process lifetime.</li>
       </ul>
 
+      <h3 id="stringmath">StringMath</h3>
+      <p>
+        <code>StringMath/StringMath.paper</code> is a bundled byte-string
+        library exported as a class, <code>strmath</code>, and compiled by
+        <code>./install.sh</code> into <code>/lib/paper/StringMath.o</code>.
+        Paper cannot index a <code>string*</code> or write a byte into an
+        <code>alloc</code> buffer, so two embedded C helpers perform exactly
+        those two operations; length, clamping and the search loop stay in
+        Paper and the consumer never sees the helpers.
+      </p>
+      <pre><code>&lt;IMPORT&gt;MainLib&lt;IMPORT&gt;
+&lt;IMPORT&gt;StringMath&lt;IMPORT&gt;
+
+function&lt;int&gt; main() {
+    strmath m;
+    string text = "the quick brown fox";
+    print(m.str_get_pos(text, 4));  // 'q'
+    print(m.substr(text, 0, 3));    // "the"
+    print(m.str_find(text, 'q'));   // 4
+    print(m.str_find(text, 'z'));   // -1
+    return 0;
+};</code></pre>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Method</th><th>Signature</th><th>Behaviour</th></tr></thead>
+          <tbody>
+            <tr><td><code>str_get_pos</code></td><td><code>char str_get_pos(string* string, int64 pos)</code></td><td>Returns the byte at <code>pos</code>, or <code>'\0'</code> when <code>pos</code> is negative or at least the length.</td></tr>
+            <tr><td><code>substr</code></td><td><code>string substr(string* string, int start, int end)</code></td><td>Copies the half-open byte range <code>[start, end)</code> into a fresh allocation. Both ends are clamped to <code>[0, length]</code>; <code>end &lt;= start</code> yields an empty string.</td></tr>
+            <tr><td><code>str_find</code></td><td><code>int str_find(string* str, char c)</code></td><td>Returns the index of the first byte equal to <code>c</code>, or <code>-1</code> when it does not occur.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <ul>
+        <li><code>char</code> is a signed byte and <code>string</code> is NUL-terminated UTF-8, so positions are byte offsets, not code points. Multi-byte sequences can be split.</li>
+        <li>The class must be instantiated (<code>strmath m;</code>) because Paper has no static methods.</li>
+        <li>A null <code>string*</code> is rejected by the runtime's <code>strlen</code> and exits 1; the helpers also guard null defensively.</li>
+        <li>The metadata records each method with the hidden <code>strmath*</code> receiver, so a consumer links and calls it with no header and no knowledge of the C helpers.</li>
+      </ul>
+
       <h3 id="paperwindow">PaperWindow</h3>
       <p>
         <code>PaperWindow/PaperWindow.paper</code> is a bundled X11 library,
@@ -2200,7 +2239,7 @@ paper compile file.paper --library [-o Name.o]</code></pre>
 </div>
 
 <footer>
-  <span>Paper 0.10.0 · Language documentation</span>
+  <span>Paper 0.11.0 · Language documentation</span>
   <span>Source of truth: <code>README.md</code>, <code>AGENTS.md</code> and the tests under <code>tests/</code>.</span>
 </footer>
 

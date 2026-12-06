@@ -270,6 +270,29 @@ else
     fail=$((fail + 1))
 fi
 
+# The bundled StringMath library: a class API backed by small C helpers for the
+# two byte-level operations Paper cannot express on a `string*` (read a byte,
+# copy a range into a caller buffer).
+if PAPER_LIBDIR="$libdir" ./paper compile StringMath/StringMath.paper --library \
+    >"$tmp/out" 2>"$tmp/err"; then
+    pass=$((pass + 1))
+else
+    echo "FAIL StringMath library compile"
+    sed 's/^/    /' "$tmp/err"
+    fail=$((fail + 1))
+fi
+
+if PAPER_LIBDIR="$libdir" PAPER_LIBPATH="$libdir" \
+    ./paper run tests/libs/stringmath_consumer.paper \
+    >"$tmp/out" 2>"$tmp/err" &&
+    diff -u tests/libs/stringmath_consumer.expect "$tmp/out" >"$tmp/diff"; then
+    pass=$((pass + 1))
+else
+    echo "FAIL StringMath library consumer"
+    sed 's/^/    /' "$tmp/diff" 2>/dev/null || sed 's/^/    /' "$tmp/err"
+    fail=$((fail + 1))
+fi
+
 if ./paper build tests/cases/hello.paper -o "$tmp/hello" >"$tmp/out" 2>"$tmp/err"; then
     output=$("$tmp/hello")
     if [[ "$output" == "hello, paper" ]]; then

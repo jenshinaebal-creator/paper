@@ -1,0 +1,44 @@
+// Consumer for the bundled StringMath library. The `strmath` class arrives
+// from metadata; the consumer never sees the C helpers or their headers.
+//
+// Character results are cast to int so the expected output stays printable and
+// whitespace/NUL handling is visible in the diff.
+
+<IMPORT>MainLib<IMPORT>
+<IMPORT>StringMath<IMPORT>
+
+function<int> main() {
+    strmath m;
+    string text = "the quick brown fox";
+
+    // Positional reads, including both out-of-range ends.
+    print(int: m.str_get_pos(text, 0));   // 't'
+    print(int: m.str_get_pos(text, 4));   // 'q'
+    print(int: m.str_get_pos(text, -1));  // 0
+    print(int: m.str_get_pos(text, 19));  // 0 (length is 19, last index 18)
+
+    // Half-open ranges, clamping and the empty result.
+    print(m.substr(text, 0, 3));
+    print(m.substr(text, 4, 9));
+    print(m.substr(text, 16, 19));
+    print(m.substr(text, 100, 200));
+    print(m.substr(text, 5, 5));
+    print(m.substr(text, 9, 4));
+
+    // Finding bytes: present, absent, and the trailing byte.
+    print(m.str_find(text, 'q'));
+    print(m.str_find(text, 'z'));
+    print(m.str_find(text, 'x'));
+
+    // A substring of a substring, to prove the result is a real string.
+    string tail = m.substr(text, 16, 19);
+    print(tail + "!");
+    print(int: m.str_get_pos(tail, 0));
+
+    // Empty input on all three paths.
+    string empty = "";
+    print(int: m.str_get_pos(empty, 0));
+    print(m.substr(empty, 0, 10));
+    print(m.str_find(empty, 'a'));
+    return 0;
+}
