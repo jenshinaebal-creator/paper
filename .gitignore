@@ -1,4 +1,5 @@
-paper
+# Compiler binary in the repo root; directories named `paper` are tracked.
+/paper
 *.o
 *.s
 a.out
