@@ -1,0 +1,6 @@
+<IMPORT>MainLib<IMPORT>
+
+function<int> main() {
+    print(rnd(1, 2, ""));
+    return 0;
+};

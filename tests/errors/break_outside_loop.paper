@@ -1,0 +1,6 @@
+<IMPORT>MainLib<IMPORT>
+
+function<int> main() {
+    break;
+    return 0;
+};

@@ -1,0 +1,27 @@
+<IMPORT>MainLib<IMPORT>
+
+function<int> main() {
+    int8 small = 127;
+    small += 1;
+    print(small); // -128: signed 8-bit wraparound
+
+    int16 medium = 32767;
+    medium += 1;
+    print(medium);
+
+    int32 normal = 2147483647;
+    normal += 1;
+    print(normal);
+
+    int64 big = 9223372036854775807;
+    print(big);
+
+    char letter = 'A';
+    letter += 1;
+    print(letter);
+
+    bool flag = false;
+    flag = bool: 5;
+    print(flag);
+    return 0;
+};

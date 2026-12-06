@@ -1,0 +1,38 @@
+<IMPORT>MainLib<IMPORT>
+
+function<dynamic> pick(bool: flag) {
+    if (flag) {
+        return 1;
+    };
+    return "nope";
+};
+
+function<int> main() {
+    dynamic value = 42;
+    print(value);
+    value = "now a string";
+    print(value);
+    value = 3.5;
+    print(value);
+    value = true;
+    print(value);
+    value = 'P';
+    print(value);
+    value = L"w\u00EFde";
+    print(value);
+    value = u"utf16 \u2603";
+    print(value);
+
+    dynamic a = 5;
+    dynamic b = 5;
+    dynamic c = "5";
+    print(a == b);
+    print(a == c);
+    print(pick(true));
+    print(pick(false));
+    print(pick(true) == 1);
+
+    dynamic echoed = print("print returns its value");
+    print(echoed);
+    return 0;
+};

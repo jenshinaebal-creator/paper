@@ -1,0 +1,25 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Vector<IMPORT>
+
+function<int> grow(Vector<int>: values) {
+    int i = 0;
+    while (i < 40) {
+        values.append(i);
+        i += 1;
+    };
+    return 123;
+};
+
+function<int> main() {
+    Vector<int> appended;
+    appended.append(grow(appended));
+    print(appended.length());
+    print(appended[40]);
+
+    Vector<int> assigned;
+    assigned[0] = grow(assigned);
+    print(assigned.length());
+    print(assigned[0]);
+    print(assigned[39]);
+    return 0;
+};

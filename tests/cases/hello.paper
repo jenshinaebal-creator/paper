@@ -1,0 +1,6 @@
+<IMPORT>MainLib<IMPORT>
+
+function<int> main() {
+    print("hello, paper");
+    return 0;
+};

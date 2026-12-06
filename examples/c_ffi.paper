@@ -1,0 +1,23 @@
+<IMPORT>MainLib<IMPORT>
+<C_IMPORT>stdio.h<C_IMPORT>
+<C_IMPORT>math.h<C_IMPORT>
+<C_LIB>m<C_LIB>
+
+__C__function<void> c_hello() {
+    printf("hello from embedded C\n");
+}
+
+__C__function<double> c_scale(double: value, double: factor) {
+    return value * factor;
+}
+
+__C__function<int> puts(string: text);
+__C__function<double> sqrt(double: value);
+
+function<int> main() {
+    c_hello();
+    print(c_scale(3.5, 2.0));
+    puts("hello from external C");
+    print(sqrt(81.0));
+    return 0;
+};

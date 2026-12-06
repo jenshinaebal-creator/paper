@@ -1,0 +1,5 @@
+__C__function<int> puts(string: text);
+
+function<int> main() {
+    return 0;
+};

@@ -1,0 +1,9 @@
+<IMPORT>MainLib<IMPORT>
+
+function<int> main() {
+    int value = 1;
+    if (value) {
+        print("yes");
+    };
+    return 0;
+};

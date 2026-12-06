@@ -1,0 +1,12 @@
+<IMPORT>MainLib<IMPORT>
+
+function<int> maybe(int: value) {
+    if (value > 0) {
+        return 1;
+    };
+};
+
+function<int> main() {
+    print(maybe(0));
+    return 0;
+};

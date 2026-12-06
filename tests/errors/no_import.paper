@@ -1,0 +1,4 @@
+function<int> main() {
+    print("no import");
+    return 0;
+};

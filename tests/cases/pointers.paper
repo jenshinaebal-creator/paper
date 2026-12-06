@@ -1,0 +1,14 @@
+<IMPORT>MainLib<IMPORT>
+
+function<int> main() {
+    string buffer = alloc(16);
+    print(strlen(buffer));
+
+    char* raw = char*: buffer;
+    string* view = string*: raw;
+    print(raw == char*: buffer);
+    print(raw != char*: buffer);
+    print(buffer == buffer);
+    print(buffer != buffer);
+    return 0;
+};

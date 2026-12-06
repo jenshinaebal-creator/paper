@@ -1,0 +1,27 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>StdFileIO<IMPORT>
+
+function<void> appendLine(file: handle, string: text) {
+    handle.append(text);
+    handle.append("\n");
+};
+
+function<int> main() {
+    file log = file.open("/tmp/paper_test_fileio.txt");
+    log.write("alpha");
+    log.append(" beta");
+    log.append(42);
+    log.append('!');
+    appendLine(log, "done");
+
+    string buffer = alloc(4096);
+    int64 count = log.read(buffer);
+    print(count);
+    print(buffer);
+
+    dynamic* raw = alloc(4096);
+    int64 rawCount = log.read(raw);
+    print(rawCount);
+    print(string: raw);
+    return 0;
+};

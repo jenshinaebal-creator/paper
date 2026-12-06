@@ -1,0 +1,38 @@
+<IMPORT>MainLib<IMPORT>
+
+function<int> main() {
+    int8 tiny = 127;
+    tiny += 1;
+    print(tiny);
+
+    int16 medium = 32767;
+    medium += 1;
+    print(medium);
+
+    int32 normal = 2147483647;
+    normal += 1;
+    print(normal);
+
+    int64 big = 9223372036854775807;
+    print(big);
+
+    char letter = 'A';
+    print(letter);
+    letter += 2;
+    print(letter);
+
+    bool yes = true;
+    bool no = false;
+    print(yes);
+    print(no);
+    print(yes && !no);
+    print(bool: 0);
+    print(bool: 9);
+    print(int: yes);
+
+    print(int8: 300);
+    print(int16: 70000);
+    print(int32: 5000000000);
+    print(char: 66);
+    return 0;
+};

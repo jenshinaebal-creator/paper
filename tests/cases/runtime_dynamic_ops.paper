@@ -1,0 +1,8 @@
+<IMPORT>MainLib<IMPORT>
+
+function<int> main() {
+    dynamic number = 5;
+    dynamic text = "x";
+    print(number + text);
+    return 0;
+};

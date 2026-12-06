@@ -1,0 +1,11 @@
+function<int> duplicate() {
+    return 1;
+};
+
+function<int> duplicate() {
+    return 2;
+};
+
+function<int> main() {
+    return 0;
+};

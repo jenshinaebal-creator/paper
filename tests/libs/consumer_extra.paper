@@ -1,0 +1,7 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>extra<IMPORT>
+
+function<int> main() {
+    print(triple(7));
+    return 0;
+};

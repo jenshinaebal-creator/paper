@@ -1,0 +1,27 @@
+<IMPORT>MainLib<IMPORT>
+
+function<int> main() {
+    string empty = "";
+    string left = "Paper";
+    string right = " compiler";
+    string joined = left + right;
+    print(joined);
+    print(empty == "");
+    print(joined == "Paper compiler");
+    print(joined != "something else");
+    print(strlen(joined));
+    print(strlen(""));
+    print("line\nbreak");
+    print("tab\there");
+    print("quote\"inside");
+    print("backslash\\inside");
+
+    wstring first = L"hello";
+    wstring second = L"hello";
+    print(first == second);
+    print(first == L"other");
+    print(L"unicode caf\u00E9");
+    print(u"utf16 \u2603");
+    print('X');
+    return 0;
+};

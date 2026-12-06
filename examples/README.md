@@ -1,0 +1,65 @@
+# Paper examples
+
+Every example uses the C-style entry point: imports and function definitions sit
+at the top level, and all executable code lives inside `main`. Top-level
+statements are a compile error.
+
+The supported `main` forms are:
+
+```paper
+function<int>  main()
+function<void> main()
+function<int>  main(int: argc)
+function<int>  main(int: argc, Vector<string>: argv)
+function<int>  main(int: argc, string*: argv)
+```
+
+The `Vector<string>` form is the usable argv: `argv[0]` is the executable path,
+`argv[1]` is the first user argument, and `argv.length() == argc`. The raw
+`string*` form is the C `char**` pointer, opaque in Paper.
+
+Run any example with:
+
+```sh
+./paper run examples/hello.paper
+./paper run examples/greet.paper -- Ada
+./paper run examples/fileio.paper -- /tmp/my-paper-log.txt
+```
+
+| Example | Shows |
+|---|---|
+| `hello.paper` | Minimal `function<int> main()`. |
+| `greet.paper` | `argc` / `argv`, `input`, `getch`, string concatenation. |
+| `args.paper` | Iterating `Vector<string> argv` with `length()` and indexing. |
+| `integers.paper` | Integer widths, wraparound, chars, bools. |
+| `fibonacci.paper` | Recursion and `while`. |
+| `tour.paper` | Dynamic values, casting, strings, vectors, random numbers, file I/O. |
+| `vector.paper` | `Vector<int>`, indexing, append, length, nested vectors. |
+| `rnd.paper` | Integer and double `rnd` with a text buffer. |
+| `fileio.paper` | File handles, write/append/read, optional path from `argv[1]`. |
+| `inline_asm.paper` | Raw `inline__asm__` block with a direct `leave; ret` return. |
+| `c_ffi.paper` | Embedded C, external C declarations, `C_LIB`, floats and pointers. |
+
+`paper run` forwards arguments after `--` to the program:
+
+```sh
+./paper run examples/args.paper -- one two
+```
+
+Expected output:
+
+```text
+3
+/path/to/the/temporary/program
+one
+two
+```
+
+The compiler itself and every generated program target Linux x86-64 and need
+`g++`/GNU as at compile time; see `../README.md` for the full language guide.
+
+Library examples live in `library/`. Compile `library/mathlib.paper` with
+`--library` first, then run `library/app.paper`; see `library/README.md`.
+
+The OpenGL/GLFW starter lives in `opengl/` and requires GLFW dev libraries; see
+`opengl/README.md`.

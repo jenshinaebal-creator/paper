@@ -1,0 +1,19 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>StdFileIO<IMPORT>
+
+function<int> main() {
+    file handle;
+    handle.open("/tmp/paper_test_file_open_a.txt");
+    handle.write("one");
+    handle.append(" two");
+
+    string buffer = alloc(4096);
+    handle.read(buffer);
+    print(buffer);
+
+    handle.open("/tmp/paper_test_file_open_b.txt");
+    handle.write("other");
+    handle.read(buffer);
+    print(buffer);
+    return 0;
+};

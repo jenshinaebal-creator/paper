@@ -1,0 +1,40 @@
+<IMPORT>MainLib<IMPORT>
+
+function<int> main() {
+    int i = 0;
+    while (i < 10) {
+        i += 1;
+        if (i % 2 == 0) {
+            continue;
+        };
+        if (i > 7) {
+            break;
+        };
+        print(i);
+    };
+
+    if (i == 9) {
+        print("stopped at nine");
+    } else {
+        print("unexpected");
+    };
+
+    int total = 0;
+    int outer = 0;
+    while (outer < 3) {
+        int inner = 0;
+        while (inner < 3) {
+            total += outer * inner;
+            inner += 1;
+        };
+        outer += 1;
+    };
+    print(total);
+
+    if (false) {
+        print("no");
+    } else if (true) {
+        print("else-if works");
+    };
+    return 0;
+};

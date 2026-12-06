@@ -1,0 +1,79 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>StdFileIO<IMPORT>
+<IMPORT>Rnd_O<IMPORT>
+<IMPORT>Vector<IMPORT>
+
+function<void> describe(dynamic: value) {
+    print(value);
+};
+
+function<int> sum7(int: a, int: b, int: c, int: d, int: e, int: f, int: g) {
+    return int: a + b + c + d + e + f + g;
+};
+
+function<double> average(double: a, double: b) {
+    return double: (a + b) / 2.0;
+};
+
+function<int> main() {
+    dynamic value = 42;
+    describe(value);
+    value = "dynamic is a tagged value";
+    describe(value);
+    value = 3.5;
+    describe(value);
+    describe(true);
+    describe('P');
+    describe(L"wide: caf\u00E9");
+    describe(u"utf16: snowman \u2603");
+
+    int total = sum7(1, 2, 3, 4, 5, 6, 7);
+    print(total);
+
+    double avg = average(3.0, 4.5);
+    print(avg);
+
+    int x = 7;
+    int y = 2;
+    print(x / y);
+    print(x % y);
+    double ratio = double: x / double: y;
+    print(ratio);
+
+    bool ok = (x > y) && (y != 0) || false;
+    print(ok);
+
+    string left = "Paper";
+    string right = " compiler";
+    string joined = left + right;
+    print(joined);
+    print(joined == "Paper compiler");
+    print(strlen(joined));
+
+    print(int: 2.9);
+    print(double: 12);
+
+    // Vector<T>: empty on declaration, append, auto-growing index assignment.
+    Vector<int> numbers;
+    numbers[0] = 5;
+    numbers.append(10);
+    numbers[2] = 20;
+    print(numbers.length());
+    print(numbers[0] + numbers[1] + numbers[2]);
+
+    // Rnd_O: integer and double ranges; the text form lands in the buffer.
+    string randomText = alloc(64);
+    dynamic roll = rnd(1, 6, randomText);
+    print(roll);
+    print(randomText);
+
+    // StdFileIO: file handles are path handles; each op opens the path.
+    file log = file.open("/tmp/paper_tour.log");
+    log.write("tour: ");
+    log.append(joined);
+    string contents = alloc(4096);
+    int64 bytes = log.read(contents);
+    print(bytes);
+    print(contents);
+    return 0;
+};

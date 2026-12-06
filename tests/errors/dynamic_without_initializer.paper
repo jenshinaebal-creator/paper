@@ -1,0 +1,4 @@
+function<int> main() {
+    dynamic value;
+    return 0;
+};

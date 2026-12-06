@@ -1,0 +1,7 @@
+<IMPORT>MainLib<IMPORT>
+
+function<int> main() {
+    int value = 1;
+    value = "text";
+    return 0;
+};

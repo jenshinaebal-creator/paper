@@ -1,0 +1,4 @@
+paper
+*.o
+*.s
+a.out

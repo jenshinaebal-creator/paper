@@ -1,0 +1,26 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Rnd_O<IMPORT>
+
+function<int> main() {
+    string buffer = alloc(64);
+    dynamic exact = rnd(7, 7, buffer);
+    print(exact);
+    print(buffer);
+
+    dynamic decimal = rnd(2.5, 2.5, buffer);
+    print(decimal);
+    print(buffer);
+
+    int i = 0;
+    bool inRange = true;
+    while (i < 200) {
+        dynamic value = rnd(-5, 5, buffer);
+        if ((int: value) < -5 || (int: value) > 5) inRange = false;
+        i += 1;
+    };
+    print(inRange);
+
+    dynamic low = rnd(1.25, 1.75, buffer);
+    print((double: low) >= 1.25 && (double: low) <= 1.75);
+    return 0;
+};

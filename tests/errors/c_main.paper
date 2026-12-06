@@ -1,0 +1,3 @@
+__C__function<int> main() {
+    return 0;
+}

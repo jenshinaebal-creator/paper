@@ -1,0 +1,38 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Vector<IMPORT>
+
+function<int> sum(Vector<int>: values) {
+    int total = 0;
+    int i = 0;
+    while (i < values.length()) {
+        total += values[i];
+        i += 1;
+    };
+    return total;
+};
+
+function<int> main() {
+    Vector<int> numbers;
+    numbers[0] = 5;
+    numbers.append(10);
+    numbers[2] = 20;
+
+    int i = 0;
+    while (i < numbers.length()) {
+        print(numbers[i]);
+        i += 1;
+    };
+    print(sum(numbers));
+
+    Vector<string> names;
+    names.append("paper");
+    names.append("vector");
+    print(names[0] + " " + names[1]);
+
+    Vector<dynamic> mixed;
+    mixed.append(42);
+    mixed.append("tagged");
+    print(mixed[0]);
+    print(mixed[1]);
+    return 0;
+};

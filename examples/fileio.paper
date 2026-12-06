@@ -1,0 +1,28 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>StdFileIO<IMPORT>
+<IMPORT>Vector<IMPORT>
+
+function<void> logLine(file: log, string: line) {
+    log.append("[info] ");
+    log.append(line);
+    log.append("\n");
+};
+
+function<int> main(int: argc, Vector<string>: argv) {
+    string path = "/tmp/paper_fileio_example.log";
+    if (argc > 1) path = argv[1];
+
+    file log = file.open(path);
+    log.write("run start\n");
+    logLine(log, "loaded");
+    logLine(log, "finished");
+
+    string contents = alloc(4096);
+    int64 bytes = log.read(contents);
+    print(path);
+    print(bytes);
+    print(contents);
+
+    file.open(path).append("chained write\n");
+    return 0;
+};

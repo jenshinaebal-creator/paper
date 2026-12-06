@@ -1,0 +1,11 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Vector<IMPORT>
+
+function<int> main(int: argc, Vector<string>: argv) {
+    print(argc);
+    print(argv[0] != "");
+    print(argv.length() == argc);
+    print(argv[1]);
+    print(argv[2]);
+    return 0;
+};

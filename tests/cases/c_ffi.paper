@@ -1,0 +1,65 @@
+<IMPORT>MainLib<IMPORT>
+<C_IMPORT>stdio.h<C_IMPORT>
+<C_IMPORT>stdlib.h<C_IMPORT>
+<C_IMPORT>string.h<C_IMPORT>
+<C_IMPORT>math.h<C_IMPORT>
+<C_LIB>m<C_LIB>
+
+__C__function<void> C_function() {
+    printf("Hello from C\n");
+}
+
+__C__function<int> c_add(int: a, int: b) {
+    return a + b;
+}
+
+__C__function<double> c_half(double: x) {
+    return x / 2.0;
+}
+
+__C__function<float> c_float(float: x) {
+    return x + 0.5f;
+}
+
+__C__function<int> c_strlen(string: text) {
+    return strlen(text);
+}
+
+__C__function<void> c_scan() {
+    // } { ignored
+    const char* text = "} {";
+    /* } { ignored */
+    if (text[0] == '}') {
+        printf("string=%s\n", text);
+    }
+}
+
+__C__function<int> puts(string: text);
+__C__function<double> sqrt(double: value);
+__C__function<void*> malloc(int64: size);
+__C__function<void> free(void*: pointer);
+__C__function<string> strcpy(string: dest, string: src);
+
+function<int> main() {
+    C_function();
+    print(c_add(20, 22));
+    print(c_half(3.0));
+    float value = c_float(float: 1.25);
+    print(value);
+    print(c_strlen("paper"));
+    c_scan();
+    puts("hello from external C");
+    print(sqrt(9.0));
+    print(sqrt(2.0));
+
+    void* null_pointer = void*: 0;
+    print(null_pointer == void*: 0);
+    print(int: null_pointer);
+
+    void* raw = malloc(64);
+    string buffer = string: raw;
+    strcpy(buffer, "pointer bridge");
+    print(buffer);
+    free(raw);
+    return 0;
+};

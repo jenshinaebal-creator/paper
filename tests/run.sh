@@ -1,0 +1,209 @@
+#!/usr/bin/env bash
+set -u
+
+cd "$(dirname "$0")/.."
+
+if [[ ! -x ./paper ]]; then
+    make >/dev/null || exit 1
+fi
+
+pass=0
+fail=0
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+for source in tests/cases/*.paper; do
+    name=$(basename "$source" .paper)
+    expect="tests/cases/$name.expect"
+    experr="tests/cases/$name.experr"
+    input="tests/cases/$name.in"
+    argsfile="tests/cases/$name.args"
+    exitfile="tests/cases/$name.exit"
+    expected_status=0
+    [[ -f "$exitfile" ]] && expected_status=$(cat "$exitfile")
+
+    program_args=()
+    [[ -f "$argsfile" ]] && read -r -a program_args <"$argsfile"
+    run_prefix=(./paper run "$source")
+    [[ ${#program_args[@]} -gt 0 ]] && run_prefix+=(-- "${program_args[@]}")
+
+    if [[ -f "$input" ]]; then
+        "${run_prefix[@]}" <"$input" >"$tmp/out" 2>"$tmp/err"
+    else
+        "${run_prefix[@]}" </dev/null >"$tmp/out" 2>"$tmp/err"
+    fi
+    status=$?
+
+    if [[ $status -ne $expected_status ]]; then
+        echo "FAIL $name: exit $status, expected $expected_status"
+        sed 's/^/    /' "$tmp/err"
+        fail=$((fail + 1))
+        continue
+    fi
+    if [[ -f "$expect" ]] && ! diff -u "$expect" "$tmp/out" >"$tmp/diff"; then
+        echo "FAIL $name: stdout mismatch"
+        sed 's/^/    /' "$tmp/diff"
+        fail=$((fail + 1))
+        continue
+    fi
+    if [[ -f "$experr" ]] && ! grep -qF "$(cat "$experr")" "$tmp/err"; then
+        echo "FAIL $name: stderr missing expected text"
+        sed 's/^/    /' "$tmp/err"
+        fail=$((fail + 1))
+        continue
+    fi
+    pass=$((pass + 1))
+done
+
+for source in tests/errors/*.paper; do
+    name=$(basename "$source" .paper)
+    expect="tests/errors/$name.expect"
+    ./paper check "$source" >"$tmp/out" 2>"$tmp/err"
+    status=$?
+    if [[ $status -eq 0 ]]; then
+        echo "FAIL error/$name: compiled successfully, expected failure"
+        fail=$((fail + 1))
+        continue
+    fi
+    if [[ -f "$expect" ]] && ! grep -qF "$(cat "$expect")" "$tmp/err"; then
+        echo "FAIL error/$name: stderr missing expected text"
+        echo "    expected: $(cat "$expect")"
+        sed 's/^/    got: /' "$tmp/err"
+        fail=$((fail + 1))
+        continue
+    fi
+    pass=$((pass + 1))
+done
+
+# Library objects: compile with `--library`, import from PAPER_LIBPATH, link
+# the object (and its transitive dependencies) into the consumer.
+libdir="$tmp/libraries"
+mkdir -p "$libdir"
+
+if PAPER_LIBDIR="$libdir" ./paper compile tests/libs/mathlib.paper --library \
+    -o "$libdir/mathlib.o" >"$tmp/out" 2>"$tmp/err"; then
+    pass=$((pass + 1))
+else
+    echo "FAIL library compile mathlib"
+    sed 's/^/    /' "$tmp/err"
+    fail=$((fail + 1))
+fi
+
+if PAPER_LIBDIR="$libdir" PAPER_LIBPATH="$libdir" \
+    ./paper compile tests/libs/extra.paper --library -o "$libdir/extra.o" \
+    >"$tmp/out" 2>"$tmp/err"; then
+    pass=$((pass + 1))
+else
+    echo "FAIL library compile extra"
+    sed 's/^/    /' "$tmp/err"
+    fail=$((fail + 1))
+fi
+
+if PAPER_LIBDIR="$libdir" PAPER_LIBPATH="$libdir" \
+    ./paper run tests/libs/consumer.paper \
+    >"$tmp/out" 2>"$tmp/err" &&
+    diff -u tests/libs/consumer.expect "$tmp/out" >"$tmp/diff"; then
+    pass=$((pass + 1))
+else
+    echo "FAIL library consumer"
+    sed 's/^/    /' "$tmp/diff" 2>/dev/null || sed 's/^/    /' "$tmp/err"
+    fail=$((fail + 1))
+fi
+
+if PAPER_LIBDIR="$libdir" PAPER_LIBPATH="$libdir" \
+    ./paper run tests/libs/consumer_extra.paper \
+    >"$tmp/out" 2>"$tmp/err" &&
+    diff -u tests/libs/consumer_extra.expect "$tmp/out" >"$tmp/diff"; then
+    pass=$((pass + 1))
+else
+    echo "FAIL library transitive dependency"
+    sed 's/^/    /' "$tmp/diff" 2>/dev/null || sed 's/^/    /' "$tmp/err"
+    fail=$((fail + 1))
+fi
+
+if PAPER_LIBDIR="$libdir" PAPER_LIBPATH="$libdir" \
+    ./paper check tests/libs/mathlib.paper --library \
+    >"$tmp/out" 2>"$tmp/err"; then
+    pass=$((pass + 1))
+else
+    echo "FAIL library check"
+    sed 's/^/    /' "$tmp/err"
+    fail=$((fail + 1))
+fi
+
+if ./paper compile tests/cases/c_ffi.paper --library -o "$tmp/c_library.o" \
+    >"$tmp/out" 2>"$tmp/err"; then
+    echo "FAIL C library mode: compiled successfully"
+    fail=$((fail + 1))
+elif ! grep -qF "C interoperability is not supported in library mode" "$tmp/err"; then
+    echo "FAIL C library mode: wrong error"
+    sed 's/^/    /' "$tmp/err"
+    fail=$((fail + 1))
+else
+    pass=$((pass + 1))
+fi
+
+if ./paper compile tests/libs/bad_main.paper --library -o "$tmp/bad_main.o" \
+    >"$tmp/out" 2>"$tmp/err"; then
+    echo "FAIL library main rejection: compiled successfully"
+    fail=$((fail + 1))
+elif ! grep -qF "not allowed in a library" "$tmp/err"; then
+    echo "FAIL library main rejection: wrong error"
+    sed 's/^/    /' "$tmp/err"
+    fail=$((fail + 1))
+else
+    pass=$((pass + 1))
+fi
+
+if PAPER_LIBPATH="$libdir" ./paper check tests/libs/consumer_conflict.paper \
+    >"$tmp/out" 2>"$tmp/err"; then
+    echo "FAIL library name conflict: compiled successfully"
+    fail=$((fail + 1))
+elif ! grep -qF "duplicate function 'add'" "$tmp/err"; then
+    echo "FAIL library name conflict: wrong error"
+    sed 's/^/    /' "$tmp/err"
+    fail=$((fail + 1))
+else
+    pass=$((pass + 1))
+fi
+
+if PAPER_LIBDIR="$tmp/no-libraries" PAPER_LIBPATH="" \
+    ./paper run tests/libs/consumer_missing.paper \
+    >"$tmp/out" 2>"$tmp/err"; then
+    echo "FAIL missing library: compiled successfully"
+    fail=$((fail + 1))
+elif ! grep -qF "cannot find Paper library 'missinglib.o'" "$tmp/err"; then
+    echo "FAIL missing library: wrong error"
+    sed 's/^/    /' "$tmp/err"
+    fail=$((fail + 1))
+else
+    pass=$((pass + 1))
+fi
+
+if ./paper build tests/cases/hello.paper -o "$tmp/hello" >"$tmp/out" 2>"$tmp/err"; then
+    output=$("$tmp/hello")
+    if [[ "$output" == "hello, paper" ]]; then
+        pass=$((pass + 1))
+    else
+        echo "FAIL build -o: unexpected output '$output'"
+        fail=$((fail + 1))
+    fi
+else
+    echo "FAIL build -o"
+    sed 's/^/    /' "$tmp/err"
+    fail=$((fail + 1))
+fi
+
+if ./paper asm tests/cases/hello.paper >"$tmp/hello.s" 2>"$tmp/err" &&
+    grep -q "paper_fn_main\|^main:" "$tmp/hello.s" &&
+    grep -q "call paper_print" "$tmp/hello.s"; then
+    pass=$((pass + 1))
+else
+    echo "FAIL paper asm"
+    sed 's/^/    /' "$tmp/err"
+    fail=$((fail + 1))
+fi
+
+echo
+echo "passed: $pass, failed: $fail"
+[[ $fail -eq 0 ]]

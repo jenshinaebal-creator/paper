@@ -1,0 +1,5 @@
+<IMPORT>missinglib<IMPORT>
+
+function<int> main() {
+    return 0;
+};

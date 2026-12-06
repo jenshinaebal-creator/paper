@@ -1,0 +1,6 @@
+<IMPORT>MainLib<IMPORT>
+
+function<void> main() {
+    print("void main");
+    return;
+};

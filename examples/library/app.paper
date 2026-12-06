@@ -1,0 +1,8 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>mathlib<IMPORT>
+
+function<int> main() {
+    print(banner("library demo"));
+    print(add(20, 22));
+    return 0;
+};

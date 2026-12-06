@@ -1,0 +1,8 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>StdFileIO<IMPORT>
+
+function<int> main() {
+    file handle;
+    handle.write("nope");
+    return 0;
+};

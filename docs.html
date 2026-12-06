@@ -1,0 +1,2054 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Paper — Language Documentation</title>
+<meta name="description" content="Complete reference for the Paper programming language: types, syntax, operators, imports, runtime libraries, entry point, toolchain and limitations.">
+<style>
+  :root {
+    --paper: #f6f2e9;
+    --panel: #fffdf8;
+    --panel-2: #f0eadf;
+    --ink: #211c17;
+    --muted: #6d6257;
+    --line: #d9cfc0;
+    --line-strong: #b9ab99;
+    --accent: #a63d1f;
+    --accent-2: #7c2d12;
+    --accent-soft: #f3ddd4;
+    --code-bg: #201c18;
+    --code-ink: #f1e9dd;
+    --code-dim: #b8aa99;
+    --ok: #2f6b45;
+    --warn: #8a5a12;
+    --danger: #9b2c2c;
+    --radius: 10px;
+    --sidebar: 292px;
+    --serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+    --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #151310;
+      --panel: #1c1915;
+      --panel-2: #24201a;
+      --ink: #ece4d8;
+      --muted: #b0a495;
+      --line: #373028;
+      --line-strong: #554a3e;
+      --accent: #e07a54;
+      --accent-2: #f0a180;
+      --accent-soft: #3a241b;
+      --code-bg: #0e0c0a;
+      --code-ink: #f1e9dd;
+      --code-dim: #a59480;
+      --ok: #7cc79b;
+      --warn: #e0b15e;
+      --danger: #f08a8a;
+    }
+  }
+
+  * { box-sizing: border-box; }
+
+  html {
+    scroll-behavior: smooth;
+    scroll-padding-top: 24px;
+  }
+
+  body {
+    margin: 0;
+    background:
+      radial-gradient(1200px 500px at 15% -10%, rgba(166, 61, 31, 0.08), transparent 60%),
+      radial-gradient(900px 420px at 100% 0%, rgba(124, 45, 18, 0.06), transparent 55%),
+      var(--paper);
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 16.5px;
+    line-height: 1.68;
+    text-rendering: optimizeLegibility;
+  }
+
+  ::selection { background: var(--accent); color: #fff; }
+
+  a { color: var(--accent); text-decoration-thickness: 1px; text-underline-offset: 2px; }
+  a:hover { color: var(--accent-2); }
+
+  .progress {
+    position: fixed;
+    inset: 0 0 auto 0;
+    height: 3px;
+    background: transparent;
+    z-index: 100;
+    pointer-events: none;
+  }
+  #progress-bar {
+    display: block;
+    height: 100%;
+    width: 0%;
+    background: linear-gradient(90deg, var(--accent), var(--accent-2));
+  }
+
+  .hero {
+    max-width: 1180px;
+    margin: 0 auto;
+    padding: 72px 32px 46px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .eyebrow {
+    margin: 0 0 14px;
+    font-family: var(--mono);
+    font-size: 12px;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--accent);
+  }
+
+  .hero h1 {
+    margin: 0;
+    font-family: var(--serif);
+    font-size: clamp(52px, 9vw, 92px);
+    line-height: 0.96;
+    letter-spacing: -0.035em;
+    font-weight: 600;
+  }
+
+  .lede {
+    max-width: 760px;
+    margin: 22px 0 0;
+    font-size: clamp(17px, 2.2vw, 21px);
+    color: var(--muted);
+    line-height: 1.55;
+  }
+
+  .hero-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 26px;
+  }
+
+  .pill {
+    display: inline-block;
+    padding: 4px 11px;
+    border: 1px solid var(--line-strong);
+    border-radius: 999px;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    letter-spacing: 0.02em;
+    color: var(--muted);
+    background: color-mix(in srgb, var(--panel) 65%, transparent);
+  }
+
+  .layout {
+    max-width: 1180px;
+    margin: 0 auto;
+    padding: 0 32px 80px;
+    display: grid;
+    grid-template-columns: var(--sidebar) minmax(0, 1fr);
+    gap: 56px;
+    align-items: start;
+  }
+
+  .sidebar {
+    position: sticky;
+    top: 0;
+    max-height: 100vh;
+    overflow-y: auto;
+    padding: 34px 18px 60px 0;
+    font-size: 13.5px;
+    scrollbar-width: thin;
+    scrollbar-color: var(--line-strong) transparent;
+  }
+
+  .sidebar-label {
+    margin: 0 0 12px;
+    font-family: var(--mono);
+    font-size: 11px;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  #toc { display: flex; flex-direction: column; gap: 1px; }
+
+  #toc a {
+    display: block;
+    padding: 4px 10px;
+    color: var(--muted);
+    text-decoration: none;
+    border-left: 2px solid transparent;
+    border-radius: 0 5px 5px 0;
+    line-height: 1.35;
+  }
+
+  #toc a.lvl2 { margin-top: 8px; font-weight: 600; color: var(--ink); }
+  #toc a.lvl3 { padding-left: 24px; font-size: 12.6px; }
+
+  #toc a:hover { color: var(--ink); background: var(--panel-2); }
+
+  #toc a.active {
+    color: var(--accent);
+    border-left-color: var(--accent);
+    background: var(--accent-soft);
+  }
+
+  main {
+    min-width: 0;
+    padding-top: 34px;
+    max-width: 880px;
+  }
+
+  main section { margin-bottom: 8px; }
+
+  h2, h3, h4 {
+    font-family: var(--serif);
+    font-weight: 600;
+    line-height: 1.18;
+    letter-spacing: -0.015em;
+    scroll-margin-top: 26px;
+  }
+
+  h2 {
+    margin: 62px 0 18px;
+    padding-top: 18px;
+    font-size: clamp(30px, 4vw, 40px);
+    border-top: 1px solid var(--line);
+  }
+
+  h2:first-of-type { margin-top: 18px; border-top: 0; padding-top: 0; }
+
+  h3 {
+    margin: 38px 0 12px;
+    font-size: clamp(21px, 2.6vw, 26px);
+  }
+
+  h4 {
+    margin: 26px 0 8px;
+    font-family: var(--sans);
+    font-size: 15px;
+    letter-spacing: 0.01em;
+  }
+
+  p { margin: 0 0 14px; }
+  ul, ol { margin: 0 0 16px; padding-left: 24px; }
+  li { margin: 4px 0; }
+  li > ul, li > ol { margin-top: 4px; }
+
+  strong { font-weight: 650; }
+
+  code {
+    font-family: var(--mono);
+    font-size: 0.88em;
+    background: var(--panel-2);
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    padding: 0.12em 0.34em;
+    white-space: nowrap;
+  }
+
+  pre {
+    margin: 18px 0 22px;
+    background: var(--code-bg);
+    color: var(--code-ink);
+    border-radius: var(--radius);
+    padding: 18px 20px;
+    overflow-x: auto;
+    line-height: 1.55;
+    tab-size: 4;
+    border: 1px solid color-mix(in srgb, var(--line) 45%, transparent);
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.08);
+  }
+
+  pre code {
+    display: block;
+    background: none;
+    border: 0;
+    padding: 0;
+    color: inherit;
+    font-size: 13.5px;
+    white-space: pre;
+  }
+
+  pre .c { color: var(--code-dim); font-style: italic; }
+
+  .code-caption {
+    margin: -10px 0 22px;
+    font-size: 12.5px;
+    color: var(--muted);
+    font-family: var(--mono);
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 16px 0 22px;
+    font-size: 14.5px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    overflow: hidden;
+    display: table;
+  }
+
+  th, td {
+    padding: 9px 13px;
+    text-align: left;
+    vertical-align: top;
+    border-bottom: 1px solid var(--line);
+  }
+
+  th {
+    background: var(--panel-2);
+    font-family: var(--mono);
+    font-size: 11.5px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted);
+    font-weight: 600;
+  }
+
+  tr:last-child td { border-bottom: 0; }
+  td code { white-space: nowrap; }
+
+  .table-wrap { overflow-x: auto; margin: 16px 0 22px; }
+  .table-wrap table { margin: 0; min-width: 620px; }
+
+  .callout {
+    margin: 20px 0 22px;
+    padding: 14px 18px 14px 20px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-left: 4px solid var(--line-strong);
+    border-radius: 0 var(--radius) var(--radius) 0;
+    font-size: 15px;
+  }
+
+  .callout p:last-child { margin-bottom: 0; }
+  .callout .label {
+    display: block;
+    margin-bottom: 4px;
+    font-family: var(--mono);
+    font-size: 11px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  .callout.note { border-left-color: var(--accent); }
+  .callout.ok { border-left-color: var(--ok); }
+  .callout.warn { border-left-color: var(--warn); }
+  .callout.danger { border-left-color: var(--danger); }
+
+  .cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: 12px;
+    margin: 18px 0 24px;
+  }
+
+  .card {
+    padding: 14px 16px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+  }
+
+  .card h4 {
+    margin: 0 0 6px;
+    font-size: 13px;
+    font-family: var(--mono);
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--accent);
+  }
+
+  .card p { margin: 0; font-size: 13.5px; color: var(--muted); }
+
+  .signature {
+    display: block;
+    margin: 8px 0 16px;
+    padding: 12px 15px;
+    background: var(--panel-2);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    font-family: var(--mono);
+    font-size: 13.5px;
+    white-space: pre-wrap;
+  }
+
+  .kbd {
+    display: inline-block;
+    padding: 1px 6px;
+    font-family: var(--mono);
+    font-size: 12px;
+    background: var(--panel-2);
+    border: 1px solid var(--line-strong);
+    border-bottom-width: 2px;
+    border-radius: 4px;
+  }
+
+  .muted { color: var(--muted); }
+  .nowrap { white-space: nowrap; }
+
+  footer {
+    border-top: 1px solid var(--line);
+    padding: 28px 32px 50px;
+    max-width: 1180px;
+    margin: 0 auto;
+    color: var(--muted);
+    font-size: 13.5px;
+    display: flex;
+    justify-content: space-between;
+    gap: 20px;
+    flex-wrap: wrap;
+  }
+
+  @media (max-width: 980px) {
+    .hero { padding: 54px 22px 36px; }
+    .layout {
+      grid-template-columns: 1fr;
+      gap: 0;
+      padding: 0 22px 60px;
+    }
+    .sidebar {
+      position: static;
+      max-height: 34vh;
+      padding: 22px 0 18px;
+      border-bottom: 1px solid var(--line);
+    }
+    #toc { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
+    #toc a.lvl2 { margin-top: 0; }
+    #toc a.lvl3 { display: none; }
+    main { padding-top: 24px; }
+    table { display: block; overflow-x: auto; }
+  }
+
+  @media print {
+    .progress, .sidebar, footer { display: none; }
+    .layout { display: block; max-width: none; padding: 0; }
+    main { max-width: none; }
+    body { background: #fff; color: #000; }
+    pre { background: #f3f3f3; color: #111; border: 1px solid #ccc; box-shadow: none; }
+    pre code { color: #111; }
+    a { color: #000; }
+  }
+</style>
+</head>
+<body>
+<div class="progress" aria-hidden="true"><span id="progress-bar"></span></div>
+
+<header class="hero" id="top">
+  <p class="eyebrow">Paper 0.7.0 · Language reference</p>
+  <h1>Paper</h1>
+  <p class="lede">
+    A statically typed, compiled programming language for Linux x86-64.
+    Explicit types, a C-style <code>main</code>, no top-level scripting,
+    fail-closed runtime checks, and a small standard runtime for strings,
+    vectors, random numbers and file I/O.
+  </p>
+  <div class="hero-meta">
+    <span class="pill">C++17 compiler</span>
+    <span class="pill">GNU as · Intel syntax</span>
+    <span class="pill">System V ABI</span>
+    <span class="pill">Linux x86-64</span>
+    <span class="pill">No GC</span>
+    <span class="pill">No interpreter</span>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="sidebar">
+    <p class="sidebar-label">On this page</p>
+    <nav id="toc" aria-label="Table of contents"></nav>
+    <noscript><p class="muted" style="font-size:12px">The generated contents list needs JavaScript; the headings below remain navigable.</p></noscript>
+  </aside>
+
+  <main>
+
+    <section>
+      <h2 id="overview">Overview</h2>
+      <p>
+        Paper is a statically typed, compiled language implemented in C++17. The
+        compiler <code>./paper</code> lexes, parses, type-checks and emits
+        x86-64 assembly in GNU <code>as</code> Intel syntax. The assembly is
+        assembled and linked together with a small runtime object by
+        <code>g++</code>. There is no interpreter and no bytecode.
+      </p>
+      <p>
+        The language is deliberately small: scalar numeric types, three string
+        kinds, a tagged <code>dynamic</code>, opaque pointers, file handles,
+        one generic container (<code>Vector&lt;T&gt;</code>), functions,
+        <code>if</code>/<code>while</code> control flow and a fixed operator
+        set. All executable code lives inside <code>main</code>, exactly like
+        C or C++.
+      </p>
+
+      <div class="cards">
+        <div class="card">
+          <h4>Entry point</h4>
+          <p>Only <code>main</code>; top-level statements are rejected.</p>
+        </div>
+        <div class="card">
+          <h4>Imports</h4>
+          <p><code>MainLib</code>, <code>StdFileIO</code>, <code>Rnd_O</code>, <code>Vector</code>, <code>assembly</code>.</p>
+        </div>
+        <div class="card">
+          <h4>Failure model</h4>
+          <p>Compile-time errors or <code>paper runtime error</code> + exit 1.</p>
+        </div>
+        <div class="card">
+          <h4>Memory</h4>
+          <p>No garbage collector; allocations live for the process lifetime.</p>
+        </div>
+        <div class="card">
+          <h4>Libraries</h4>
+          <p><code>paper compile --library</code> emits a <code>.o</code>; import it by name.</p>
+        </div>
+        <div class="card">
+          <h4>C interoperability</h4>
+          <p>Embed C bodies or declare C functions with <code>&lt;C_IMPORT&gt;</code> / <code>&lt;C_LIB&gt;</code>.</p>
+        </div>
+      </div>
+
+      <pre><code>&lt;IMPORT&gt;MainLib&lt;IMPORT&gt;
+&lt;IMPORT&gt;Vector&lt;IMPORT&gt;
+
+function&lt;int&gt; main(int: argc, Vector&lt;string&gt;: argv) {
+    print(argc);
+    return 0;
+};</code></pre>
+      <p class="code-caption">A complete Paper program. The <code>Vector</code> form of <code>argv</code> requires the Vector import.</p>
+    </section>
+
+    <section>
+      <h2 id="getting-started">Getting started</h2>
+
+      <h3 id="build">Build the compiler</h3>
+      <p>
+        Requirements: Linux x86-64, a C++17 compiler for the compiler itself,
+        and <code>g++</code> plus GNU <code>as</code> on <code>PATH</code> at
+        compile time. Generated executables need the standard C/C++ runtime
+        (libc and libstdc++).
+      </p>
+      <pre><code>make
+./paper run examples/hello.paper</code></pre>
+
+      <h3 id="first-program">First program</h3>
+      <pre><code>&lt;IMPORT&gt;MainLib&lt;IMPORT&gt;
+
+function&lt;int&gt; main() {
+    print("Hello, Paper!");
+    return 0;
+};</code></pre>
+
+      <p>
+        The top level may contain imports and function definitions. It may not
+        contain variables or executable statements:
+      </p>
+      <pre><code>&lt;IMPORT&gt;MainLib&lt;IMPORT&gt;
+
+print("scripting style");        // compile error: top-level statement</code></pre>
+
+      <div class="callout note">
+        <span class="label">About snippets</span>
+        <p>Most code snippets in this reference show fragments exactly as they appear inside a function body. They omit the surrounding imports and <code>main</code> wrapper unless the snippet is presented as a complete program.</p>
+      </div>
+
+      <h3 id="commands">Command-line reference</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Command</th><th>Meaning</th></tr></thead>
+          <tbody>
+            <tr><td><code>paper build &lt;file.paper&gt; [-o &lt;output&gt;] [--keep]</code></td><td>Compile to an executable. Default output is the input basename without <code>.paper</code>. <code>--keep</code> keeps the emitted <code>.s</code> and runtime source in the temp directory.</td></tr>
+            <tr><td><code>paper compile &lt;file.paper&gt; --library [-o &lt;output.o&gt;] [--keep]</code></td><td>Compile a library to a relocatable <code>.o</code>. Default output is <code>/lib/paper/&lt;input-basename&gt;.o</code>; a bare <code>-o Name.o</code> also goes there, while an <code>-o</code> path with a directory is an explicit override. <code>PAPER_LIBDIR</code> changes the library directory. The output basename without <code>.o</code> is the import name; <code>.o</code> is appended if omitted.</td></tr>
+            <tr><td><code>paper run &lt;file.paper&gt; [-- args...]</code></td><td>Compile to a temporary executable and run it. Arguments after <code>--</code> become the program's <code>argv</code>; the program's exit status is returned.</td></tr>
+            <tr><td><code>paper asm &lt;file.paper&gt; [--library]</code></td><td>Print the generated assembly. With <code>--library</code>, treat the input as a library and include export metadata.</td></tr>
+            <tr><td><code>paper check &lt;file.paper&gt; [--library]</code></td><td>Lex, parse and type-check only. With <code>--library</code>, skip the <code>main</code> requirement.</td></tr>
+            <tr><td><code>paper --version</code> / <code>--help</code></td><td>Version and usage.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>
+        The driver writes <code>program.s</code> and
+        <code>paper_runtime.cpp</code> into a temporary directory, invokes
+        <code>g++ -O2 -std=c++17</code>, then removes the directory unless
+        <code>--keep</code> is used. Set <code>PAPER_CXX</code> to override the
+        C++ driver. Library compilation invokes the same driver with
+        <code>-c</code> on the emitted assembly and does not compile the runtime.
+      </p>
+      <p>
+        <code>paper build</code> and <code>paper run</code> also accept
+        <code>--c-include &lt;dir&gt;</code>, <code>--c-flag &lt;flag&gt;</code>
+        and <code>--c-link &lt;flag&gt;</code> for C interoperability.
+        <code>paper check</code> and <code>paper asm</code> validate C
+        signatures but do not compile the C bridge.
+      </p>
+    </section>
+
+    <section>
+      <h2 id="entry-point">Entry point</h2>
+      <p>
+        A Paper program has exactly one entry point: a function named
+        <code>main</code>. Unlike a scripting language, there is no implicit
+        top-level execution. The user <code>main</code> is emitted as
+        <code>paper_main</code>; a generated C-ABI <code>main</code> wrapper
+        forwards <code>argc</code>/<code>argv</code>, optionally builds a
+        <code>Vector&lt;string&gt;</code>, and calls
+        <code>paper_main</code>. Libraries compiled with
+        <code>paper compile --library</code> have no entry point and must not
+        define <code>main</code>; see <a href="#libraries">Libraries</a>.
+      </p>
+
+      <h3 id="main-signatures">Supported main signatures</h3>
+      <pre><code>function&lt;int&gt;  main()
+function&lt;void&gt; main()
+function&lt;int&gt;  main(int: argc)
+function&lt;int&gt;  main(int: argc, Vector&lt;string&gt;: argv)
+function&lt;int&gt;  main(int: argc, string*: argv)</code></pre>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Form</th><th>Notes</th></tr></thead>
+          <tbody>
+            <tr><td>No parameters</td><td>Classic <code>main(void)</code>-style entry point.</td></tr>
+            <tr><td><code>int argc</code></td><td>The first parameter must be an integer type (not <code>bool</code> or <code>char</code>).</td></tr>
+            <tr><td><code>Vector&lt;string&gt; argv</code></td><td>Usable argument list; requires the Vector import. <code>argv.length() == argc</code>, <code>argv[0]</code> is the executable path.</td></tr>
+            <tr><td><code>string* argv</code></td><td>The raw C <code>char**</code> pointer, passed straight through. Paper pointers are opaque, so this form cannot be indexed directly.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 id="main-return">Return value and exit status</h3>
+      <p>
+        <code>main</code> must return <code>void</code> or an integer type. An
+        integer return value becomes the process exit status; <code>void</code>
+        exits with status 0. More than two parameters, a non-integer
+        <code>argc</code>, or an unsupported <code>argv</code> type is a compile
+        error.
+      </p>
+
+      <h3 id="argv">Reading arguments</h3>
+      <pre><code>&lt;IMPORT&gt;MainLib&lt;IMPORT&gt;
+&lt;IMPORT&gt;Vector&lt;IMPORT&gt;
+
+function&lt;int&gt; main(int: argc, Vector&lt;string&gt;: argv) {
+    int i = 0;
+    while (i &lt; argv.length()) {
+        print(argv[i]);
+        i += 1;
+    };
+    return 0;
+};</code></pre>
+      <p>
+        Run it with <code>./paper run prog.paper -- one two</code>. Inside the
+        program, <code>argc == 3</code>, <code>argv[0]</code> is the temporary
+        executable path, <code>argv[1]</code> is <code>"one"</code> and
+        <code>argv[2]</code> is <code>"two"</code>.
+      </p>
+
+      <div class="callout note">
+        <span class="label">No globals</span>
+        <p>There are no global variables. Shared state must be passed through function parameters, returned, or held in heap-backed values such as <code>Vector&lt;T&gt;</code>.</p>
+      </div>
+    </section>
+
+    <section>
+      <h2 id="lexical">Lexical structure</h2>
+
+      <h3 id="comments">Comments</h3>
+      <p>Two comment forms are supported:</p>
+      <pre><code>// line comment
+
+/* block comment
+   spanning lines */</code></pre>
+
+      <h3 id="statements">Statements and semicolons</h3>
+      <p>
+        Statements normally end with <code>;</code>. A final semicolon may be
+        omitted at a line boundary, immediately before <code>}</code>, or at
+        end of file. Statements sharing a line still need semicolons.
+        Function definitions may end with <code>}</code> or <code>};</code>.
+      </p>
+      <pre><code>function&lt;int&gt; main() {
+    int a = 1
+    int b = 2; int c = 3
+    return a + b + c
+};</code></pre>
+
+      <h3 id="identifiers">Identifiers and reserved words</h3>
+      <p>
+        Identifiers start with a letter or underscore and continue with
+        letters, digits or underscores. Keywords and type names are reserved in
+        their grammar positions:
+      </p>
+      <p>
+        <code>function</code>, <code>if</code>, <code>else</code>,
+        <code>while</code>, <code>break</code>, <code>continue</code>,
+        <code>return</code>, <code>true</code>, <code>false</code>, and the
+        type words <code>void bool int int8 int16 int32 int64 float double
+        string wstring strutf16 char dynamic file Vector</code>.
+      </p>
+
+      <h3 id="literals">Literals</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Kind</th><th>Examples</th><th>Notes</th></tr></thead>
+          <tbody>
+            <tr><td>Decimal integer</td><td><code>0</code>, <code>42</code>, <code>1_000_000</code></td><td>Underscores are ignored.</td></tr>
+            <tr><td>Hex integer</td><td><code>0xFF</code>, <code>0x2A_00</code></td><td><code>0x</code> prefix.</td></tr>
+            <tr><td>Binary integer</td><td><code>0b1010</code>, <code>0b1111_0000</code></td><td><code>0b</code> prefix.</td></tr>
+            <tr><td>Float</td><td><code>1.5</code>, <code>2e9</code>, <code>1.25e-3</code></td><td>Float literals have type <code>double</code>.</td></tr>
+            <tr><td>String</td><td><code>"text"</code>, <code>"caf\u00E9"</code></td><td>UTF-8, NUL-terminated.</td></tr>
+            <tr><td>Wide string</td><td><code>L"wide"</code></td><td>UTF-32 code points.</td></tr>
+            <tr><td>UTF-16 string</td><td><code>u"snowman \u2603"</code></td><td>UTF-16 code units, surrogate pairs supported.</td></tr>
+            <tr><td>Character</td><td><code>'A'</code>, <code>'\n'</code>, <code>'\x41'</code></td><td>One byte; literals accept 0..255 and are stored as signed <code>char</code>.</td></tr>
+            <tr><td>Boolean</td><td><code>true</code>, <code>false</code></td><td>Normalized to 0 or 1.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 id="escapes">Escape sequences</h3>
+      <p>
+        <code>\n</code>, <code>\t</code>, <code>\r</code>, <code>\\</code>,
+        <code>\'</code>, <code>\"</code>, <code>\0</code>, <code>\a</code>,
+        <code>\b</code>, <code>\f</code>, <code>\v</code>, <code>\xNN</code>
+        (one or two hex digits), and <code>\uXXXX</code> (exactly four hex
+        digits; surrogate code points are rejected). Source string literals are
+        UTF-8; wide and UTF-16 literals decode UTF-8 source into code points or
+        UTF-16 units.
+      </p>
+
+      <h3 id="source-encoding">Source encoding</h3>
+      <p>
+        Source files are UTF-8. Identifiers and punctuation are ASCII. String
+        literals may contain UTF-8 text; <code>L"..."</code> and
+        <code>u"..."</code> decode it.
+      </p>
+    </section>
+
+    <section>
+      <h2 id="imports">Imports</h2>
+      <p>
+        Imports make runtime library functions and types visible. The syntax
+        places the library name between two <code>&lt;IMPORT&gt;</code> tags:
+      </p>
+      <pre><code>&lt;IMPORT&gt;MainLib&lt;IMPORT&gt;
+&lt;IMPORT&gt;StdFileIO&lt;IMPORT&gt;
+&lt;IMPORT&gt;Rnd_O&lt;IMPORT&gt;
+&lt;IMPORT&gt;Vector&lt;IMPORT&gt;
+&lt;IMPORT&gt;assembly&lt;IMPORT&gt;
+
+&lt;C_IMPORT&gt;stdio.h&lt;C_IMPORT&gt;
+&lt;C_LIB&gt;m&lt;C_LIB&gt;</code></pre>
+      <p>
+        Imports may appear anywhere at the top level. Using a library function
+        or type without its import is a compile error with a hint. The runtime
+        object is linked into every executable program; a library object leaves
+        runtime symbols undefined until a consumer links it. The import gates
+        name visibility. C headers and libraries use the separate
+        <code>&lt;C_IMPORT&gt;</code> and <code>&lt;C_LIB&gt;</code> tags; see
+        <a href="#c-interoperability">C interoperability</a>.
+        Any import name that is not one of the five built-ins is resolved as a
+        compiled Paper library object. See <a href="#libraries">Libraries</a>.
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Library</th><th>Exposes</th><th>Details</th></tr></thead>
+          <tbody>
+            <tr><td><code>MainLib</code></td><td><code>print</code>, <code>input</code>, <code>getch</code>, <code>alloc</code>, <code>strlen</code></td><td>Core I/O and allocation.</td></tr>
+            <tr><td><code>StdFileIO</code></td><td><code>file</code> type, <code>file.open</code>, handle <code>open</code>/<code>append</code>/<code>write</code>/<code>read</code></td><td>Path-backed file handles.</td></tr>
+            <tr><td><code>Rnd_O</code></td><td><code>rnd</code></td><td>Uniform random integers and doubles.</td></tr>
+            <tr><td><code>Vector</code></td><td><code>Vector&lt;T&gt;</code> type, <code>append</code>, <code>length</code>, indexing</td><td>Growable typed array.</td></tr>
+            <tr><td><code>assembly</code></td><td><code>inline__asm__(...)</code> statement</td><td>Lowercase name; raw Intel-syntax assembly. See <a href="#inline-assembly">Inline assembly</a>.</td></tr>
+            <tr><td>any other name</td><td>all exported functions from <code>Name.o</code></td><td>Compiled user library; see <a href="#libraries">Libraries</a>.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section>
+      <h2 id="libraries">Libraries</h2>
+      <p>
+        A Paper library is a compiled <code>.o</code> object containing
+        functions but no <code>main</code>. Consumers import it by file name
+        with the normal <code>&lt;IMPORT&gt;</code> syntax. The object carries
+        its own function signatures in a non-loadable metadata section, so the
+        consumer type-checks calls against the real library API.
+      </p>
+
+      <h3 id="compiling-library">Compiling a library</h3>
+      <pre><code>./paper compile code.paper --library          # /lib/paper/code.o
+./paper compile mathlib.paper --library -o Math.o
+PAPER_LIBDIR=/tmp/paper-libs ./paper compile code.paper --library</code></pre>
+      <p>
+        The output basename without <code>.o</code> is the library name and must
+        be a valid Paper identifier, because that is the token used by the
+        importer. The default output is
+        <code>/lib/paper/&lt;input-basename&gt;.o</code>; a bare
+        <code>-o name.o</code> also goes to the library directory, while an
+        <code>-o</code> path containing a directory is an explicit override.
+        <code>.o</code> is appended automatically when the path omits it.
+        <code>PAPER_LIBDIR</code> overrides the library directory for both output
+        and search. Creating <code>/lib/paper</code> may require elevated write
+        permission.
+      </p>
+      <ul>
+        <li>Libraries may not define <code>main</code>; <code>--library</code> rejects it. The five built-in library names are reserved and cannot be shadowed by <code>.o</code> files.</li>
+        <li>Top-level executable statements are still rejected.</li>
+        <li>All user functions are exported. There is no private visibility or namespacing beyond the import name.</li>
+        <li>The library assembly is assembled with <code>g++ -c</code>; the runtime is not linked into the object.</li>
+      </ul>
+
+      <h3 id="importing-library">Importing a library</h3>
+      <pre><code>&lt;IMPORT&gt;MainLib&lt;IMPORT&gt;
+&lt;IMPORT&gt;mathlib&lt;IMPORT&gt;
+
+function&lt;int&gt; main() {
+    print(add(20, 22));
+    return 0;
+};</code></pre>
+      <p>
+        The importer looks for <code>&lt;ImportName&gt;.o</code> in:
+      </p>
+      <ol>
+        <li><code>/lib/paper</code> (or <code>PAPER_LIBDIR</code>),</li>
+        <li>the directory of the importing source file (or importing library object),</li>
+        <li>the current working directory,</li>
+        <li>each colon-separated directory in <code>PAPER_LIBPATH</code>.</li>
+      </ol>
+      <pre><code>PAPER_LIBPATH=/opt/paper-libs ./paper run app.paper</code></pre>
+      <p>
+        Imported functions are visible program-wide and participate in normal
+        overload checks: a clash with a runtime function, another imported
+        library function or a user function is a compile error.
+      </p>
+
+      <h3 id="library-metadata">Object layout and metadata</h3>
+      <p>
+        The <code>.o</code> is a normal ELF64 relocatable object. In addition to
+        the exported global symbols <code>paper_fn_&lt;name&gt;</code>, it carries a
+        non-alloc <code>.paper_exports</code> PROGBITS section. Its text format is:
+      </p>
+      <pre><code>paperlib 1
+name mathlib
+import MainLib
+import Vector
+fn add int64 int64,int64
+fn join string string,string
+fn sum int64 Vector&lt;int64&gt;</code></pre>
+      <p>
+        The compiler reads this section directly with a bounds-checked ELF
+        parser; no <code>nm</code>, <code>objcopy</code> or linker script is
+        involved. The metadata records the library name, its imports and the
+        exact return and parameter types of every exported function. Type names
+        use the same spellings as the language (<code>int64</code>,
+        <code>dynamic</code>, <code>Vector&lt;int64&gt;</code>,
+        <code>string*</code>, ...). A missing, malformed, future-version or
+        name-mismatched section is a compile error.
+      </p>
+
+      <h3 id="library-dependencies">Dependencies and linking</h3>
+      <p>
+        A library may import runtime libraries and other Paper libraries. The
+        resolver recursively loads dependency metadata, rejects cycles, and
+        records every object that must be linked. Only functions from libraries
+        the consumer directly imports are visible in source; dependency objects
+        are linked silently to satisfy calls made inside imported libraries.
+      </p>
+      <pre><code>app.paper  --&gt;  extra.o  --&gt;  mathlib.o
+                   \             /
+                    linked into one executable</code></pre>
+      <p>
+        The final executable link command is the consumer assembly, the runtime
+        object and every resolved library <code>.o</code>. Runtime symbols used
+        by libraries (<code>paper_print</code>, vector helpers, file helpers)
+        resolve from the runtime object at that point. There is no static
+        archive format, symbol versioning or cyclic dependency support.
+      </p>
+
+      <h3 id="library-example">Complete example</h3>
+      <pre><code>// mathlib.paper
+&lt;IMPORT&gt;MainLib&lt;IMPORT&gt;
+
+function&lt;int&gt; add(int: a, int: b) {
+    return a + b;
+};
+
+function&lt;string&gt; banner(string: text) {
+    return "== " + text + " ==";
+};</code></pre>
+      <pre><code>// app.paper
+&lt;IMPORT&gt;MainLib&lt;IMPORT&gt;
+&lt;IMPORT&gt;mathlib&lt;IMPORT&gt;
+
+function&lt;int&gt; main() {
+    print(banner("library demo"));
+    print(add(20, 22));
+    return 0;
+};</code></pre>
+      <pre><code>./paper compile mathlib.paper --library   # /lib/paper/mathlib.o
+./paper run app.paper
+# == library demo ==
+# 42</code></pre>
+      <p>
+        <code>paper check mathlib.paper --library</code> validates a library
+        without writing an object; <code>paper asm mathlib.paper --library</code>
+        prints its assembly including the metadata section.
+      </p>
+    </section>
+
+    <section>
+      <h2 id="types">Types</h2>
+
+      <h3 id="primitive-types">Primitive and core types</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Type</th><th>Representation</th><th>Notes</th></tr></thead>
+          <tbody>
+            <tr><td><code>int8</code>, <code>int16</code>, <code>int32</code>, <code>int64</code></td><td>Signed two's complement, 1/2/4/8 bytes</td><td>Integer arithmetic promotes to at least <code>int32</code>; result width follows the wider operand.</td></tr>
+            <tr><td><code>int</code></td><td>Alias for <code>int64</code></td><td>8 bytes.</td></tr>
+            <tr><td><code>bool</code></td><td>1 byte, always 0 or 1</td><td>Conditions and <code>!</code>/<code>&amp;&amp;</code>/<code>||</code> require bool operands (dynamic truthiness can convert implicitly).</td></tr>
+            <tr><td><code>char</code></td><td>Signed byte</td><td>Literals accept 0..255; storage is signed, so <code>255</code> reads back as <code>-1</code>.</td></tr>
+            <tr><td><code>float</code></td><td>IEEE-754 binary32</td><td>Float literals are <code>double</code>; assign with an explicit cast when needed.</td></tr>
+            <tr><td><code>double</code></td><td>IEEE-754 binary64</td><td>Default floating type.</td></tr>
+            <tr><td><code>string</code></td><td><code>char*</code>, NUL-terminated UTF-8</td><td>Content equality; <code>+</code> concatenates.</td></tr>
+            <tr><td><code>wstring</code></td><td><code>uint32_t*</code>, NUL-terminated</td><td>UTF-32 code points.</td></tr>
+            <tr><td><code>strutf16</code></td><td><code>uint16_t*</code>, NUL-terminated</td><td>UTF-16 code units; surrogate pairs supported by the runtime.</td></tr>
+            <tr><td><code>dynamic</code></td><td>16-byte tag + payload</td><td>Runtime-checked tagged value; see below.</td></tr>
+            <tr><td><code>T*</code></td><td>Opaque 8-byte pointer</td><td>Buffers only; no dereference, indexing or arithmetic.</td></tr>
+            <tr><td><code>file</code></td><td>8-byte path handle</td><td>Requires <code>StdFileIO</code>.</td></tr>
+            <tr><td><code>Vector&lt;T&gt;</code></td><td>8-byte heap handle</td><td>Requires <code>Vector</code>; <code>T</code> is a scalar-sized type (1..16 bytes).</td></tr>
+            <tr><td><code>void</code></td><td>No value</td><td>Function return type only.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 id="integer-semantics">Integer semantics</h3>
+      <ul>
+        <li>Binary integer arithmetic promotes both operands to at least <code>int32</code>; the result uses the wider operand width, up to <code>int64</code>.</li>
+        <li>Assignment and explicit casts truncate to the destination width. For example, <code>int8: 128</code> becomes <code>-128</code>.</li>
+        <li>Integer overflow wraps at the stored width (documented C-like behavior).</li>
+        <li><code>/</code> and <code>%</code> on integers truncate toward zero. Division or modulo by zero is a runtime error.</li>
+        <li><code>INT64_MIN / -1</code> traps through the x86 <code>idiv</code> overflow path, like other C-like targets.</li>
+      </ul>
+
+      <h3 id="string-types">String types</h3>
+      <ul>
+        <li><code>string</code> is NUL-terminated UTF-8; string literals are immutable rodata unless written through buffer APIs.</li>
+        <li><code>wstring</code> is NUL-terminated UTF-32; <code>strutf16</code> is NUL-terminated UTF-16.</li>
+        <li><code>==</code>/<code>!=</code> compare content within the same string kind.</li>
+        <li><code>+</code> concatenates <code>string + string</code> and allocates a new buffer. Cross-kind concatenation is an error.</li>
+        <li><code>print</code> writes all string kinds as UTF-8; wide kinds are converted at output time.</li>
+        <li>Static ordering (<code>&lt;</code>, <code>&gt;</code>) is numeric only; dynamic values can order matching string kinds at runtime.</li>
+      </ul>
+
+      <h3 id="pointer-types">Pointer types</h3>
+      <p>
+        <code>T*</code> is an opaque 8-byte pointer for buffers and raw runtime
+        hand-offs. There is no dereference operator, no indexing and no pointer
+        arithmetic. A <code>string</code> converts implicitly to pointer
+        parameter types for buffer APIs. Pointer comparisons support
+        <code>==</code>/<code>!=</code> on identical pointer types.
+      </p>
+      <pre><code>string buffer = alloc(4096);
+input(buffer);              // string converts to string* buffer parameter
+dynamic* raw = alloc(4096); // explicit pointer type, still opaque</code></pre>
+      <div class="callout warn">
+        <span class="label">Opaque means opaque</span>
+        <p>Pointers cannot be indexed or dereferenced in Paper. Use <code>Vector&lt;T&gt;</code> for indexed storage and the provided buffer APIs for raw memory.</p>
+      </div>
+
+      <h3 id="type-sizes">Sizes at a glance</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>1 byte</th><th>2 bytes</th><th>4 bytes</th><th>8 bytes</th><th>16 bytes</th></tr></thead>
+          <tbody>
+            <tr><td><code>bool</code>, <code>char</code>, <code>int8</code></td><td><code>int16</code></td><td><code>int32</code>, <code>float</code></td><td><code>int64</code>, <code>int</code>, <code>double</code>, string kinds, pointers, <code>file</code>, <code>Vector&lt;T&gt;</code></td><td><code>dynamic</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section>
+      <h2 id="variables">Variables and scope</h2>
+
+      <h3 id="declarations">Declarations</h3>
+      <pre><code>int x = 5;
+int: y = 6;                 // colon form is also accepted
+dynamic anything = "text";
+string buffer = alloc(4096);
+file log = file.open("run.log");
+Vector&lt;int&gt; numbers;</code></pre>
+      <ul>
+        <li><code>TYPE name = expr;</code> is canonical; <code>TYPE: name = expr;</code> is also accepted.</li>
+        <li>Locals zero-initialize when no initializer is present.</li>
+        <li><code>dynamic</code> requires an initializer.</li>
+        <li><code>void</code> variables are rejected.</li>
+        <li>A <code>Vector&lt;T&gt;</code> declaration creates an empty heap vector even without an initializer.</li>
+      </ul>
+
+      <h3 id="scope">Scope and shadowing</h3>
+      <p>
+        Blocks create scopes. Inner blocks may shadow outer names; declaring the
+        same name twice in one scope is an error. Function parameters live in
+        the function's outer scope.
+      </p>
+      <pre><code>&lt;IMPORT&gt;MainLib&lt;IMPORT&gt;
+
+function&lt;int&gt; main() {
+    int x = 1;
+    if (true) {
+        int x = 2;    // shadowing is allowed
+        print(x);
+    };
+    print(x);
+    return 0;
+};</code></pre>
+
+      <h3 id="vector-declarations">Vector handles</h3>
+      <p>
+        A <code>Vector&lt;T&gt;</code> variable is a reference handle. Declaring
+        one allocates an empty vector; assigning one vector variable to another
+        copies the handle, so both names refer to the same storage.
+      </p>
+      <pre><code>&lt;IMPORT&gt;MainLib&lt;IMPORT&gt;
+&lt;IMPORT&gt;Vector&lt;IMPORT&gt;
+
+function&lt;int&gt; main() {
+    Vector&lt;int&gt; a;
+    a.append(1);
+    Vector&lt;int&gt; b = a;    // shared storage
+    b.append(2);
+    print(a.length());     // 2
+    return 0;
+};</code></pre>
+    </section>
+
+    <section>
+      <h2 id="functions">Functions</h2>
+
+      <h3 id="function-syntax">Declaration syntax</h3>
+      <pre><code>function&lt;int&gt; add(int: x, int: b) {
+    return int: x + b;
+};
+
+function&lt;void&gt; log(string: message) {
+    print(message);
+    return;
+};</code></pre>
+      <ul>
+        <li>Parameters are <code>TYPE: name</code>, comma separated. <code>void</code> parameters and duplicate parameter names are rejected.</li>
+        <li>Functions are globally visible: recursion and forward calls work.</li>
+        <li>Function names are unique; there is no overloading.</li>
+        <li><code>function&lt;void&gt;</code> returns no value and uses <code>return;</code>.</li>
+      </ul>
+
+      <h3 id="returns">Returns</h3>
+      <p>
+        A non-void function must return a value of its declared type.
+        <code>return TYPE: expr;</code> annotates and casts the whole returned
+        expression; <code>TYPE</code> must equal the declared return type.
+        Falling off the end of a non-void function calls the missing-return
+        trap and exits 1.
+      </p>
+      <pre><code>function&lt;double&gt; average(double: a, double: b) {
+    return double: (a + b) / 2.0;
+};</code></pre>
+
+      <h3 id="main-function">main is special</h3>
+      <p>
+        <code>main</code> is the only entry point. It has additional signature
+        rules and its integer return value becomes the process exit status. See
+        <a href="#entry-point">Entry point</a>.
+      </p>
+
+      <h3 id="calls-and-abi">Calls and ABI</h3>
+      <p>
+        Paper-to-Paper calls pass up to six machine words in
+        <code>rdi rsi rdx rcx r8 r9</code> and further words on the stack.
+        <code>dynamic</code> consumes two words; <code>file</code> and
+        <code>Vector&lt;T&gt;</code> handles consume one. Float and double
+        values are passed as raw integer bits. Scalar and float returns use
+        <code>rax</code> (float bits included); <code>dynamic</code> returns
+        its tag in <code>rax</code> and payload in <code>rdx</code>. Runtime
+        calls follow the normal System V ABI.
+      </p>
+    </section>
+
+    <section>
+      <h2 id="expressions">Expressions and operators</h2>
+
+      <h3 id="precedence">Precedence</h3>
+      <p>Tightest first:</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Level</th><th>Operators</th><th>Notes</th></tr></thead>
+          <tbody>
+            <tr><td>1</td><td>calls <code>f(...)</code>, method calls <code>v.m(...)</code>, indexing <code>v[i]</code>, parentheses</td><td>Postfix, left to right.</td></tr>
+            <tr><td>2</td><td><code>!</code> <code>-</code> <code>+</code> <code>~</code>, casts <code>TYPE: unaryExpr</code></td><td>Prefix.</td></tr>
+            <tr><td>3</td><td><code>*</code> <code>/</code> <code>%</code></td><td>Left associative.</td></tr>
+            <tr><td>4</td><td><code>+</code> <code>-</code></td><td>Left associative.</td></tr>
+            <tr><td>5</td><td><code>&lt;&lt;</code> <code>&gt;&gt;</code></td><td>Left associative.</td></tr>
+            <tr><td>6</td><td><code>&lt;</code> <code>&gt;</code> <code>&lt;=</code> <code>&gt;=</code></td><td>Left associative.</td></tr>
+            <tr><td>7</td><td><code>==</code> <code>!=</code></td><td>Left associative.</td></tr>
+            <tr><td>8</td><td><code>&amp;</code></td><td>Bitwise AND.</td></tr>
+            <tr><td>9</td><td><code>^</code></td><td>Bitwise XOR.</td></tr>
+            <tr><td>10</td><td><code>|</code></td><td>Bitwise OR.</td></tr>
+            <tr><td>11</td><td><code>&amp;&amp;</code></td><td>Short-circuit.</td></tr>
+            <tr><td>12</td><td><code>||</code></td><td>Short-circuit.</td></tr>
+            <tr><td>13</td><td><code>=</code> <code>+=</code> <code>-=</code> <code>*=</code> <code>/=</code> <code>%=</code></td><td>Right associative; target is a variable or Vector element.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>
+        Cast syntax binds to the following unary expression. Use parentheses for
+        larger expressions: <code>double: (a + b)</code>, not
+        <code>double: a + b</code> when the whole sum should be cast.
+      </p>
+
+      <h3 id="arithmetic">Arithmetic</h3>
+      <ul>
+        <li>Integer arithmetic promotes to at least <code>int32</code>; result width is the wider operand, up to <code>int64</code>.</li>
+        <li>Mixed numeric arithmetic: if either operand is <code>double</code> the result is <code>double</code>; otherwise if either is <code>float</code> the result is <code>float</code>.</li>
+        <li><code>/</code> truncates toward zero; <code>%</code> is integer remainder. Division or modulo by zero is a runtime error.</li>
+        <li>Assignment and casts truncate to the destination width.</li>
+        <li><code>+</code> on two <code>string</code> values concatenates and allocates.</li>
+      </ul>
+      <pre><code>int x = 7;
+int y = 2;
+print(x / y);              // 3
+print(x % y);              // 1
+print(double: x / double: y); // 3.5
+print("Paper" + " language"); // Paper language
+</code></pre>
+
+      <h3 id="comparisons">Comparisons and equality</h3>
+      <ul>
+        <li><code>&lt;</code>, <code>&gt;</code>, <code>&lt;=</code>, <code>&gt;=</code> compare numeric values. <code>bool</code> values cannot be ordered.</li>
+        <li>Static string values support <code>==</code>/<code>!=</code> by content within the same string kind. Static ordering of strings is not provided.</li>
+        <li><code>dynamic</code> operands make <code>==</code>/<code>!=</code> runtime-checked; numeric tags compare as doubles, strings by content, differing non-numeric tags are unequal.</li>
+        <li>Pointer comparisons support <code>==</code>/<code>!=</code> only, and only with identical pointer types.</li>
+        <li>Cross-kind string comparison is an error.</li>
+      </ul>
+
+      <h3 id="logical">Logical operators</h3>
+      <p>
+        <code>&amp;&amp;</code> and <code>||</code> short-circuit and require
+        bool operands. <code>dynamic</code> operands are converted through
+        truthiness. Conditions of <code>if</code> and <code>while</code> must be
+        bool; dynamic conditions convert implicitly. <code>!</code> negates a
+        bool (or dynamic truthiness).
+      </p>
+
+      <h3 id="bitwise">Bitwise and shifts</h3>
+      <ul>
+        <li><code>&amp;</code>, <code>|</code>, <code>^</code>, <code>&lt;&lt;</code> and <code>&gt;&gt;</code> require integer operands; bool is rejected.</li>
+        <li>Shifts use the promoted left operand's width.</li>
+        <li><code>~</code> is bitwise NOT on an integer.</li>
+      </ul>
+
+      <h3 id="assignment">Assignment and compound assignment</h3>
+      <p>
+        Assignment is right associative. The left side must be a variable or a
+        <code>Vector</code> element. Compound assignment computes in the
+        promoted type and truncates back to the target's type:
+      </p>
+      <pre><code>int8 small = 127;
+small += 1;          // wraps to -128
+
+int x = 5;
+x *= 3;              // 15</code></pre>
+      <p>Compound assignment to a Vector element is rejected; use an explicit read/modify/write.</p>
+
+      <h3 id="indexing-methods">Indexing and method calls</h3>
+      <pre><code>Vector&lt;int&gt; values;
+values.append(10);
+values[1] = 20;
+print(values[0]);
+print(values.length());
+
+file log = file.open("run.log");
+log.append("text");
+log.write("fresh");
+log.read(buffer);</code></pre>
+      <p>
+        Indexing is defined for <code>Vector&lt;T&gt;</code> only. File and
+        Vector methods are resolved by receiver type. See
+        <a href="#stdfileio">StdFileIO</a> and <a href="#vector-library">Vector</a>.
+      </p>
+    </section>
+
+    <section>
+      <h2 id="casts">Casts and conversions</h2>
+
+      <h3 id="explicit-casts">Explicit casts</h3>
+      <pre><code>int: 2.9              // 2
+double: 12            // 12.0
+int8: 128             // -128, truncates to the stored width
+bool: 0               // false
+string: pointerValue  // pointer-to-string, explicit only</code></pre>
+      <p>
+        Explicit syntax is <code>TYPE: unaryExpression</code>. It binds tightly;
+        parenthesize larger expressions. In a return statement,
+        <code>return TYPE: expr;</code> casts the entire returned expression and
+        <code>TYPE</code> must match the declared return type.
+      </p>
+
+      <h3 id="implicit-conversions">Implicit conversions</h3>
+      <ul>
+        <li>Any non-pointer value converts to <code>dynamic</code>; <code>file</code> and <code>Vector&lt;T&gt;</code> handles are rejected.</li>
+        <li><code>dynamic -&gt; bool</code> truthiness conversion is implicit.</li>
+        <li>Integer widening: <code>int8 -&gt; int16 -&gt; int32 -&gt; int64</code>.</li>
+        <li><code>bool</code>/<code>char -&gt; integer</code>; integer -&gt; <code>float</code>/<code>double</code>; <code>float -&gt; double</code>.</li>
+        <li>Integer literals may initialize narrower integer types when the value fits; float literals may initialize <code>float</code>.</li>
+        <li><code>string -&gt; T*</code>, <code>string*</code> or <code>char*</code> for buffer parameters.</li>
+      </ul>
+
+      <h3 id="explicit-only">Explicit-only conversions</h3>
+      <ul>
+        <li>Narrowing integers: <code>int64 -&gt; int8</code>, etc.</li>
+        <li>Integer -&gt; <code>bool</code>; float -&gt; integer; <code>double -&gt; float</code>.</li>
+        <li>Pointer &lt;-&gt; pointer; <code>string</code> &lt;-&gt; pointer; integer &lt;-&gt; pointer (including <code>void*: 0</code> for null).</li>
+        <li><code>dynamic -&gt; concrete type</code>.</li>
+      </ul>
+      <p>
+        Invalid combinations such as <code>string -&gt; int</code> or
+        <code>string -&gt; bool</code> are compile errors.
+      </p>
+
+      <h3 id="dynamic-casts">Dynamic casts</h3>
+      <p>
+        Reading a <code>dynamic</code> into a concrete type requires an explicit
+        cast. Casts are runtime-checked and fail closed:
+      </p>
+      <ul>
+        <li><code>int: d</code> accepts bool/int/char tags and double tags (truncating the double).</li>
+        <li><code>double: d</code> accepts double and integer tags.</li>
+        <li><code>string: d</code> requires a string tag. <code>wstring:</code> and <code>strutf16:</code> require their matching tag.</li>
+        <li><code>bool: d</code> uses truthiness.</li>
+        <li>A tag mismatch prints <code>paper runtime error: dynamic cast failed</code> and exits 1.</li>
+      </ul>
+    </section>
+
+    <section>
+      <h2 id="dynamic-values">Dynamic values</h2>
+      <p>
+        <code>dynamic</code> is a 16-byte tagged value. Assigning any supported
+        value to it packs a tag and payload; reading it back into a concrete
+        type requires a cast. <code>float</code> widens to <code>double</code>.
+        Pointers, <code>file</code> handles and <code>Vector&lt;T&gt;</code>
+        handles cannot be stored in <code>dynamic</code>.
+      </p>
+
+      <h3 id="dynamic-tags">Tags</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Tag</th><th>Value</th><th>Print format</th></tr></thead>
+          <tbody>
+            <tr><td>1</td><td><code>bool</code></td><td><code>true</code> / <code>false</code></td></tr>
+            <tr><td>2</td><td>integer</td><td><code>%lld</code></td></tr>
+            <tr><td>3</td><td><code>double</code></td><td><code>%g</code></td></tr>
+            <tr><td>4</td><td><code>string</code></td><td>UTF-8 text</td></tr>
+            <tr><td>5</td><td><code>wstring</code></td><td>converted to UTF-8</td></tr>
+            <tr><td>6</td><td><code>strutf16</code></td><td>converted to UTF-8</td></tr>
+            <tr><td>7</td><td><code>char</code></td><td>single byte</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 id="dynamic-operations">Operations</h3>
+      <ul>
+        <li><code>+ - * / %</code> and unary <code>-</code> are numeric and runtime-checked. Integer-tag pairs produce an int; any double tag produces a double. <code>%</code> is integer-only; integer division by zero is an error.</li>
+        <li><code>+</code> with two strings concatenates them.</li>
+        <li><code>&lt; &gt; &lt;= &gt;=</code> compare numbers numerically, or matching string kinds lexicographically.</li>
+        <li><code>==</code>/<code>!=</code> compare numeric tags as doubles; strings by content; differing non-numeric tags are unequal.</li>
+        <li>Truthiness is false for 0, 0.0 and empty strings; true otherwise. It is used by <code>bool:</code>, <code>!</code>, <code>&amp;&amp;</code>, <code>||</code> and conditions.</li>
+        <li>Incompatible tag combinations abort with a runtime error and exit 1.</li>
+      </ul>
+
+      <pre><code>dynamic value = 42;
+print(value);                 // 42
+print(int: value + 1);        // 43
+value = "text";
+print(value + "!");           // text!
+print(bool: value);           // true
+dynamic empty = "";
+print(bool: empty);           // false</code></pre>
+    </section>
+
+    <section>
+      <h2 id="control-flow">Control flow</h2>
+
+      <h3 id="if-else">if / else</h3>
+      <pre><code>if (condition) {
+    ...
+} else if (other) {
+    ...
+} else {
+    ...
+};</code></pre>
+      <p>Conditions must be bool; dynamic values convert through truthiness.</p>
+
+      <h3 id="while">while</h3>
+      <pre><code>while (condition) {
+    ...
+    if (done) { break; };
+    if (skip) { continue; };
+};</code></pre>
+      <ul>
+        <li><code>while</code> is the only loop form; there is no <code>for</code> or <code>do</code>.</li>
+        <li><code>break</code> exits the nearest loop; <code>continue</code> jumps to the condition check.</li>
+        <li>Both are valid only inside loops.</li>
+      </ul>
+
+      <h3 id="return">return</h3>
+      <p>
+        <code>return;</code> in a void function; <code>return expr;</code> or
+        <code>return TYPE: expr;</code> in a value-returning function.
+      </p>
+
+      <h3 id="blocks">Blocks and scope</h3>
+      <p>
+        <code>{ ... }</code> creates a scope. Inner names may shadow outer names;
+        same-scope redeclaration is an error.
+      </p>
+    </section>
+
+    <section>
+      <h2 id="inline-assembly">Inline assembly</h2>
+      <p>
+        The lowercase <code>assembly</code> import enables the
+        <code>inline__asm__</code> statement. The body is copied verbatim into
+        the generated assembly at that point in the current function. Paper
+        emits GNU <code>as</code> with <code>.intel_syntax noprefix</code>, so
+        instruction syntax is Intel.
+      </p>
+
+      <h3 id="inline-asm-usage">Usage</h3>
+      <pre><code>&lt;IMPORT&gt;assembly&lt;IMPORT&gt;
+
+function&lt;void&gt; eax() {
+    inline__asm__(mov eax, 1);
+};</code></pre>
+      <p>
+        The statement requires the import; using <code>inline__asm__</code>
+        without <code>&lt;IMPORT&gt;assembly&lt;IMPORT&gt;</code> is a compile
+        error. The name is reserved when followed by <code>(</code>, so it
+        cannot be used as an ordinary function name.
+      </p>
+      <pre><code>&lt;IMPORT&gt;MainLib&lt;IMPORT&gt;
+&lt;IMPORT&gt;assembly&lt;IMPORT&gt;
+
+function&lt;int&gt; answer() {
+    inline__asm__(
+        mov rax, 42
+        leave
+        ret
+    );
+};
+
+function&lt;int&gt; main() {
+    print(answer());
+    inline__asm__(nop);
+    return 0;
+};</code></pre>
+      <p class="code-caption">The raw block returns directly from <code>answer</code>, bypassing the generated epilogue.</p>
+
+      <h3 id="inline-asm-body">Body rules</h3>
+      <ul>
+        <li>The lexer scans raw text from the opening <code>(</code> to the matching <code>)</code>, tracking nested parentheses. Newlines and semicolons inside the body are preserved.</li>
+        <li>Leading and trailing whitespace is trimmed; internal indentation is preserved. Multi-line bodies are emitted line by line.</li>
+        <li>An empty body is a compile error.</li>
+        <li>There are no operand constraints, clobber lists, register allocation or compiler-inserted save/restore. Whatever the text says is what the assembler sees.</li>
+        <li>Labels and assembler directives are also raw text. Use unique local labels; a global label or section directive can collide with or corrupt the generated file.</li>
+        <li>A <code>)</code> inside a comment or string still counts toward parenthesis balancing; keep parentheses balanced in raw comments.</li>
+      </ul>
+
+      <h3 id="inline-asm-frame">Frame and registers</h3>
+      <p>
+        Inline assembly runs inside the function's current stack frame. The
+        compiler assumes <code>rbp</code>, <code>rsp</code> and the stack
+        alignment remain valid unless the assembly deliberately leaves the
+        function or unwinds the frame. Registers do not hold long-lived Paper
+        values between statements (locals are reloaded from their stack slots),
+        but the compiler does not track register or memory effects, so
+        correctness is entirely on the assembly author.
+      </p>
+
+      <h3 id="inline-asm-libraries">Libraries</h3>
+      <p>
+        Inline assembly is allowed in library sources. The raw instructions are
+        emitted into the library object; a library export's signature is
+        unaffected. A library that uses inline assembly still requires the
+        <code>assembly</code> import in its own source.
+      </p>
+    </section>
+
+    <section>
+      <h2 id="c-interoperability">C interoperability</h2>
+      <p>
+        Paper can embed raw C function bodies and call existing C symbols. A
+        generated C bridge is compiled and linked with the program. C headers
+        and linker libraries use dedicated top-level tags:
+      </p>
+      <pre><code>&lt;C_IMPORT&gt;stdio.h&lt;C_IMPORT&gt;
+&lt;C_LIB&gt;m&lt;C_LIB&gt;</code></pre>
+      <p>
+        <code>&lt;C_IMPORT&gt;</code> adds an include to the generated bridge;
+        <code>&lt;C_LIB&gt;</code> adds <code>-lname</code> to the final link.
+        A value starting with <code>-</code> is passed through as a raw link
+        flag.
+      </p>
+
+      <h3 id="c-functions-embedded">Embedded C functions</h3>
+      <pre><code>&lt;IMPORT&gt;MainLib&lt;IMPORT&gt;
+&lt;C_IMPORT&gt;stdio.h&lt;C_IMPORT&gt;
+
+__C__function&lt;void&gt; C_function() {
+    printf("Hello, World!\n");
+}
+
+function&lt;int&gt; main() {
+    C_function();
+    return 0;
+};</code></pre>
+      <p>
+        The C body is real C: use C semicolons, C statements, includes and
+        macros. The lexer balances braces and ignores braces inside strings,
+        character literals, line comments and block comments. Leading/trailing
+        whitespace is trimmed; internal text is copied into the bridge.
+        <code>__C__function</code> is reserved as a top-level declaration
+        keyword.
+      </p>
+
+      <h3 id="c-functions-declarations">External C declarations</h3>
+      <p>
+        A body-less declaration with a trailing <code>;</code> binds an existing
+        C symbol. The corresponding header must be imported so the generated
+        bridge sees a prototype:
+      </p>
+      <pre><code>&lt;IMPORT&gt;MainLib&lt;IMPORT&gt;
+&lt;C_IMPORT&gt;math.h&lt;C_IMPORT&gt;
+&lt;C_LIB&gt;m&lt;C_LIB&gt;
+
+__C__function&lt;double&gt; sqrt(double: value);
+
+function&lt;int&gt; main() {
+    print(sqrt(9.0));
+    return 0;
+};</code></pre>
+
+      <h3 id="c-type-mapping">Type mapping</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Paper</th><th>C bridge type</th></tr></thead>
+          <tbody>
+            <tr><td><code>void</code></td><td><code>void</code></td></tr>
+            <tr><td><code>bool</code></td><td><code>bool</code> (<code>stdbool.h</code>)</td></tr>
+            <tr><td><code>char</code></td><td><code>char</code></td></tr>
+            <tr><td><code>int8</code>/<code>int16</code>/<code>int32</code>/<code>int64</code>/<code>int</code></td><td><code>int8_t</code>/<code>int16_t</code>/<code>int32_t</code>/<code>int64_t</code></td></tr>
+            <tr><td><code>float</code>/<code>double</code></td><td><code>float</code>/<code>double</code></td></tr>
+            <tr><td><code>string</code></td><td><code>char*</code></td></tr>
+            <tr><td><code>T*</code></td><td><code>void*</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>
+        <code>dynamic</code>, <code>file</code>, <code>Vector&lt;T&gt;</code>,
+        <code>wstring</code> and <code>strutf16</code> are rejected in C
+        signatures. Pointer/string conversions and casts remain the author's
+        responsibility; <code>void*: 0</code> is null.
+      </p>
+
+      <h3 id="c-abi">Calling convention and bridge</h3>
+      <p>
+        Paper calls a generated wrapper named
+        <code>paper_cwrap_&lt;name&gt;</code> using the normal Paper ABI. The C
+        wrapper receives every argument as a 64-bit word, converts integer,
+        bool, char, string and pointer values to the declared C types, and
+        bit-converts float/double arguments. Embedded bodies call a static C
+        function; external declarations call the real C symbol. Returns are
+        converted back to Paper ABI (float/double as raw bits). This supports
+        more than six arguments and keeps the C ABI out of Paper codegen.
+      </p>
+
+      <h3 id="c-flags">Include and link controls</h3>
+      <pre><code>./paper run app.paper \
+    --c-include /opt/glfw/include \
+    --c-flag -DGLFW_INCLUDE_NONE \
+    --c-link -lglfw</code></pre>
+      <ul>
+        <li><code>--c-include &lt;dir&gt;</code> adds an include directory to the C bridge compile.</li>
+        <li><code>--c-flag &lt;flag&gt;</code> adds a raw C compile flag.</li>
+        <li><code>--c-link &lt;flag&gt;</code> adds a raw link flag.</li>
+        <li><code>&lt;C_LIB&gt;name&lt;C_LIB&gt;</code> adds <code>-lname</code>.</li>
+      </ul>
+      <p>
+        The bridge is compiled with <code>&lt;CXX&gt; -x c -std=gnu11 -O2 -c</code>
+        and linked by the normal driver. If no C function is present, no bridge
+        is generated. <code>paper check</code> and <code>paper asm</code> do not
+        compile the bridge; build/run do.
+      </p>
+
+      <h3 id="c-opengl">OpenGL notes</h3>
+      <p>
+        For GLFW/OpenGL, import the headers, declare the functions with
+        <code>int32</code>/<code>float</code>/<code>double</code>/
+        <code>void*</code> parameters, and link the libraries:
+      </p>
+      <pre><code>&lt;C_IMPORT&gt;GLFW/glfw3.h&lt;C_IMPORT&gt;
+&lt;C_IMPORT&gt;GL/gl.h&lt;C_IMPORT&gt;
+&lt;C_LIB&gt;glfw&lt;C_LIB&gt;
+&lt;C_LIB&gt;GL&lt;C_LIB&gt;
+
+__C__function&lt;int32&gt; glfwInit();
+__C__function&lt;void*&gt; glfwCreateWindow(int32: w, int32: h, string: title, void*: monitor, void*: share);
+__C__function&lt;void&gt; glfwMakeContextCurrent(void*: window);
+__C__function&lt;void&gt; glViewport(int32: x, int32: y, int32: w, int32: h);</code></pre>
+      <p>
+        GLFW/GL window handles are <code>void*</code> in Paper. Modern OpenGL
+        functions usually require a loader such as GLAD; its header macros and
+        function-pointer names are callable from the generated C wrapper, and
+        its object/library can be supplied through <code>--c-link</code> or
+        <code>&lt;C_LIB&gt;</code>.
+      </p>
+
+      <h3 id="c-restrictions">Restrictions</h3>
+      <ul>
+        <li>C interoperability is executable-only. C imports, libs and functions are rejected by <code>paper compile --library</code>.</li>
+        <li>C functions are private to the compilation unit; they are not exported in library metadata.</li>
+        <li>C declarations require a header prototype; C bodies must be valid C (including semicolons).</li>
+        <li>C function names live in the C symbol namespace; do not define names already declared by the included headers.</li>
+        <li>Function-pointer parameters/returns and C++ APIs are not supported directly; object pointers use <code>void*</code>.</li>
+      </ul>
+    </section>
+
+    <section>
+      <h2 id="runtime-libraries">Runtime libraries</h2>
+      <p>
+        The runtime is compiled as a C++ source file into every executable
+        program. Library imports control name visibility; the runtime object is
+        always linked at the final executable link. A library <code>.o</code>
+        leaves those runtime symbols undefined until a consumer links it.
+      </p>
+
+      <h3 id="mainlib">MainLib</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Function</th><th>Signature</th><th>Behaviour</th></tr></thead>
+          <tbody>
+            <tr><td><code>print</code></td><td><code>dynamic -&gt; dynamic</code></td><td>Writes the value and a newline; returns the value so calls can chain.</td></tr>
+            <tr><td><code>input</code></td><td><code>void input(string* buffer)</code></td><td>Reads one line, strips CR/LF. The buffer must hold at least 4096 bytes. Longer lines leave the rest for the next read; EOF yields an empty string.</td></tr>
+            <tr><td><code>getch</code></td><td><code>void getch(char* buffer)</code></td><td>Reads one byte. On a TTY it temporarily enters raw mode and restores the terminal; EOF stores 0.</td></tr>
+            <tr><td><code>alloc</code></td><td><code>string alloc(int64 bytes)</code></td><td>Zeroed heap allocation, 1..67108864 bytes; aborts on bad size or OOM.</td></tr>
+            <tr><td><code>strlen</code></td><td><code>int64 strlen(string text)</code></td><td>Byte length of a NUL-terminated string.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <pre><code>string name = alloc(4096);
+input(name);
+print("hello, " + name);
+string key = alloc(2);
+getch(key);</code></pre>
+      <p>
+        A <code>string</code> value can be passed directly to <code>string*</code>
+        or <code>char*</code> buffer parameters through the implicit buffer
+        conversion.
+      </p>
+
+      <h3 id="stdfileio">StdFileIO</h3>
+      <p>
+        The <code>file</code> type is an 8-byte path handle. <code>file.open</code>
+        is the static constructor; <code>append</code>, <code>write</code>,
+        <code>read</code> and <code>open</code> are methods on handles. Each
+        operation opens the path in the matching mode and closes it again.
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Function</th><th>Signature</th><th>Behaviour</th></tr></thead>
+          <tbody>
+            <tr><td><code>file.open</code></td><td><code>file file.open(string name)</code></td><td>Creates the file if missing and returns a path handle. A failed open is a runtime error.</td></tr>
+            <tr><td><code>open</code></td><td><code>file handle.open(string name)</code></td><td>Replaces the handle in place; shorthand for <code>handle = file.open(name)</code>. Requires a file variable receiver.</td></tr>
+            <tr><td><code>append</code></td><td><code>file handle.append(dynamic text)</code></td><td>Opens for append, writes the value in printable form with no newline, returns the handle.</td></tr>
+            <tr><td><code>write</code></td><td><code>file handle.write(dynamic text)</code></td><td>Truncates the file, writes the value in printable form with no newline, returns the handle.</td></tr>
+            <tr><td><code>read</code></td><td><code>int64 handle.read(dynamic* buffer)</code></td><td>Reads up to 4095 bytes from the start of the file, NUL-terminates the buffer, returns the byte count. Buffer must be at least 4096 bytes.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <pre><code>&lt;IMPORT&gt;MainLib&lt;IMPORT&gt;
+&lt;IMPORT&gt;StdFileIO&lt;IMPORT&gt;
+
+function&lt;int&gt; main() {
+    file log = file.open("/tmp/run.log");
+    log.write("start");
+    log.append(" + more");
+
+    string buffer = alloc(4096);
+    int64 bytes = log.read(buffer);
+    print(bytes);
+    print(buffer);
+
+    file.open("/tmp/run.log").append("chained");
+    return 0;
+};</code></pre>
+      <ul>
+        <li>A zero-initialized <code>file</code> is not open; using it is a runtime error.</li>
+        <li>Handles can be parameters and return values; assignment copies the path handle.</li>
+        <li>Formatting matches <code>print</code>, so numbers, bools, chars, strings and wide strings work as <code>dynamic</code> arguments.</li>
+        <li><code>file.read</code> always reads from the start of the file and only up to 4095 bytes per call.</li>
+        <li><code>file</code> values cannot be stored in <code>dynamic</code>.</li>
+      </ul>
+
+      <h3 id="rnd-o">Rnd_O</h3>
+      <p>
+        <code>rnd</code> returns a uniformly random value in a range and writes
+        its text form into a caller buffer.
+      </p>
+      <pre><code>dynamic rnd(dynamic min, dynamic max, dynamic* buffer)</code></pre>
+      <ul>
+        <li>If both bounds are integer-tagged (bool/int/char), the result is an integer drawn uniformly from the inclusive range <code>[min, max]</code> and returned with an int tag.</li>
+        <li>If either bound is a double, the result is a double in <code>[min, max]</code>.</li>
+        <li><code>min &gt; max</code> is a runtime error.</li>
+        <li>The result is also written as NUL-terminated text into <code>buffer</code>. The buffer must be writable, hold at least 64 bytes, and cannot be validated by the runtime; pass <code>alloc(64)</code>, never a string literal.</li>
+      </ul>
+      <pre><code>&lt;IMPORT&gt;MainLib&lt;IMPORT&gt;
+&lt;IMPORT&gt;Rnd_O&lt;IMPORT&gt;
+
+function&lt;int&gt; main() {
+    string text = alloc(64);
+    dynamic roll = rnd(1, 6, text);
+    print(roll);
+    print(text);
+
+    dynamic fraction = rnd(0.0, 1.0, text);
+    print(fraction);
+    return 0;
+};</code></pre>
+
+      <h3 id="vector-library">Vector</h3>
+      <p>
+        <code>Vector&lt;T&gt;</code> is a growable typed array backed by a
+        heap header. A declaration without an initializer allocates an empty
+        vector; the variable holds an 8-byte reference handle. A declaration
+        with an initializer copies the handle of an existing vector.
+      </p>
+      <pre><code>&lt;IMPORT&gt;MainLib&lt;IMPORT&gt;
+&lt;IMPORT&gt;Vector&lt;IMPORT&gt;
+
+function&lt;int&gt; main() {
+    Vector&lt;int&gt; values;
+    values[0] = 5;
+    values.append(10);
+    values[2] = 20;
+
+    print(values.length());   // 3
+    print(values[1]);         // 10
+
+    int i = 0;
+    while (i &lt; values.length()) {
+        print(values[i]);
+        i += 1;
+    };
+    return 0;
+};</code></pre>
+      <ul>
+        <li><code>T</code> may be any scalar-sized type from 1 to 16 bytes: integers, <code>bool</code>, <code>char</code>, floats, string kinds, <code>dynamic</code>, <code>file</code>, pointers or nested vectors.</li>
+        <li><code>values[index]</code> reads or writes one element. The index must be an integer. Reading past the end is a runtime error; writing past the end grows the vector and zero-fills the gap.</li>
+        <li><code>values.append(value)</code> appends one element; the argument converts to <code>T</code>.</li>
+        <li><code>values.length()</code> returns the element count as <code>int64</code>.</li>
+        <li>Vectors are reference handles: assignment and argument passing share storage. The header is stable, so appending through a function parameter updates the caller's vector.</li>
+        <li>There is no Vector literal, no insert/remove/clear, and no compound assignment to an element.</li>
+        <li>Element access is bounds-checked. Growth is capped by the runtime's allocation limit. No GC: vectors live for the process lifetime.</li>
+      </ul>
+    </section>
+
+    <section>
+      <h2 id="runtime">Runtime, memory and errors</h2>
+
+      <h3 id="memory-model">Memory model</h3>
+      <ul>
+        <li>No garbage collector. <code>alloc</code>, string concatenation, file-handle paths and Vector storage allocate memory that lives for the process lifetime.</li>
+        <li><code>alloc</code> accepts 1..67108864 bytes, zeroed.</li>
+        <li>Vectors grow by reallocating their element storage; the header object stays stable. Growth is bounded by the 64 MiB allocation limit.</li>
+        <li>File handles store a path; each read/write/append opens and closes the file. Handle path strings are never freed.</li>
+        <li>Programs that build many strings or declare vectors in loops will grow their heap.</li>
+      </ul>
+
+      <h3 id="failure-model">Failure model</h3>
+      <p>
+        Compile errors report <code>file:line:col: error: message</code> and
+        exit 1. Runtime failures print
+        <code>paper runtime error: ...</code> to stderr and exit 1; they never
+        silently return garbage.
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Runtime failure</th><th>Cause</th></tr></thead>
+          <tbody>
+            <tr><td>Division by zero</td><td>Integer <code>/</code> or <code>%</code> with a zero right operand.</td></tr>
+            <tr><td>Dynamic cast failed</td><td>A <code>dynamic</code> tag does not match the requested concrete type.</td></tr>
+            <tr><td>Dynamic operation failed</td><td>Incompatible tags in arithmetic, ordering or equality; modulo with a double tag; dynamic division by zero.</td></tr>
+            <tr><td>Missing return</td><td>A non-void function fell off the end of its body.</td></tr>
+            <tr><td>Allocation failure</td><td><code>alloc</code> size outside 1..67108864, or out of memory.</td></tr>
+            <tr><td>Vector index out of range</td><td>Reading an index outside <code>[0, length)</code>; negative or excessive write index.</td></tr>
+            <tr><td>Vector too large / OOM</td><td>Growth exceeds the allocation cap or <code>realloc</code> fails.</td></tr>
+            <tr><td>File handle is not open</td><td>Using a zero-initialized <code>file</code> handle.</td></tr>
+            <tr><td>File open/read/write failure</td><td>Missing permissions, invalid path, or an unopenable file.</td></tr>
+            <tr><td>rnd bounds invalid</td><td><code>min &gt; max</code>, or non-numeric bounds.</td></tr>
+            <tr><td>Null or exhausted buffer</td><td>A runtime buffer API received a null pointer, or a string operation hit OOM.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 id="overflow">Overflow</h3>
+      <p>
+        Integer overflow wraps at the destination width. <code>INT64_MIN / -1</code>
+        traps at the CPU level through <code>idiv</code> overflow. Double
+        division by zero produces IEEE infinity/NaN rather than trapping.
+      </p>
+    </section>
+
+    <section>
+      <h2 id="toolchain">Compiler and toolchain</h2>
+
+      <h3 id="pipeline">Pipeline</h3>
+      <pre><code>source .paper
+   │
+   ▼
+lexer  →  tokens
+   │
+   ▼
+parser →  AST
+   │
+   ▼
+sema   →  scopes, types, imports, entry-point rules
+   │
+   ▼
+codegen →  x86-64 GNU as (Intel syntax)
+   │
+   ▼
+g++  →  assemble + link with paper_runtime.cpp
+   │
+   ▼
+native executable</code></pre>
+      <p>
+        Library mode follows the same front end and code generation, then
+        assembles with <code>g++ -c</code> into a relocatable <code>.o</code>
+        without compiling the runtime. The consumer later links the library
+        object, its dependencies and the runtime into the executable.
+      </p>
+
+      <h3 id="repo-map">Repository map</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Path</th><th>Role</th></tr></thead>
+          <tbody>
+            <tr><td><code>src/lexer.*</code></td><td>Tokens, literals, escapes, comments, UTF-8 handling, raw inline-assembly bodies.</td></tr>
+            <tr><td><code>src/parser.*</code></td><td>Recursive descent and precedence climbing; imports, generics, method calls, indexing, inline assembly statements.</td></tr>
+            <tr><td><code>src/ast.h</code></td><td>AST, function and program model.</td></tr>
+            <tr><td><code>src/sema.*</code></td><td>Scopes, type checking, import gating, imported library signatures, method resolution, conversions, entry-point rules, inline-assembly gating.</td></tr>
+            <tr><td><code>src/codegen.*</code></td><td>Stack frames, slot allocation, expression evaluation, calls, dynamic packing, vector elements, main wrapper, exported library symbols, raw inline assembly.</td></tr>
+            <tr><td><code>src/cffi.*</code></td><td>C type mapping, generated C bridge and Paper-ABI wrappers for C functions.</td></tr>
+            <tr><td><code>src/library.*</code></td><td>Library object lookup, ELF64 <code>.paper_exports</code> metadata parsing, recursive dependency resolution.</td></tr>
+            <tr><td><code>src/runtime.cpp</code></td><td>MainLib, StdFileIO, Rnd_O and Vector runtime embedded as C++ and compiled per build.</td></tr>
+            <tr><td><code>src/main.cpp</code></td><td>CLI driver, temp directories, library compilation, C bridge compilation, assembler/linker invocation.</td></tr>
+            <tr><td><code>examples/</code></td><td>Runnable sample programs; library demo in <code>examples/library/</code>; see <code>examples/README.md</code>.</td></tr>
+            <tr><td><code>tests/</code></td><td>End-to-end cases, error cases and expected output; <code>make test</code>.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 id="abi">ABI summary</h3>
+      <ul>
+        <li>Paper-to-Paper register arguments: <code>rdi rsi rdx rcx r8 r9</code>, then stack.</li>
+        <li><code>dynamic</code> is two words; <code>file</code> and <code>Vector&lt;T&gt;</code> are one word each.</li>
+        <li>Float/double arguments are passed as raw integer bits; returns use <code>rax</code>, with <code>dynamic</code> tag in <code>rax</code> and payload in <code>rdx</code>.</li>
+        <li>User <code>main</code> is emitted as <code>paper_main</code>; a C-ABI <code>main</code> wrapper forwards arguments and builds <code>Vector&lt;string&gt;</code> through <code>paper_args_create</code> when needed.</li>
+        <li>MainLib/file/vector/rnd runtime calls follow normal System V.</li>
+      </ul>
+
+      <h3 id="requirements">Requirements</h3>
+      <ul>
+        <li>Linux x86-64.</li>
+        <li>C++17 compiler to build the compiler.</li>
+        <li><code>g++</code> and GNU <code>as</code> on <code>PATH</code> at compile time.</li>
+        <li>Generated programs require the standard C/C++ runtime (libc and libstdc++).</li>
+        <li><code>PAPER_CXX</code> overrides the C++ driver used for the final link.</li>
+      </ul>
+    </section>
+
+    <section>
+      <h2 id="examples">Worked examples</h2>
+
+      <h3 id="example-hello">Hello</h3>
+      <pre><code>&lt;IMPORT&gt;MainLib&lt;IMPORT&gt;
+
+function&lt;int&gt; main() {
+    print("Hello, Paper!");
+    return 0;
+};</code></pre>
+
+      <h3 id="example-argv">Arguments</h3>
+      <pre><code>&lt;IMPORT&gt;MainLib&lt;IMPORT&gt;
+&lt;IMPORT&gt;Vector&lt;IMPORT&gt;
+
+function&lt;int&gt; main(int: argc, Vector&lt;string&gt;: argv) {
+    print(argc);
+    int i = 0;
+    while (i &lt; argv.length()) {
+        print(argv[i]);
+        i += 1;
+    };
+    return 0;
+};</code></pre>
+      <p><code>./paper run args.paper -- one two</code></p>
+
+      <h3 id="example-vector">Vectors</h3>
+      <pre><code>&lt;IMPORT&gt;MainLib&lt;IMPORT&gt;
+&lt;IMPORT&gt;Vector&lt;IMPORT&gt;
+
+function&lt;int&gt; sum(Vector&lt;int&gt;: values) {
+    int total = 0;
+    int i = 0;
+    while (i &lt; values.length()) {
+        total += values[i];
+        i += 1;
+    };
+    return total;
+};
+
+function&lt;int&gt; main() {
+    Vector&lt;int&gt; numbers;
+    numbers[0] = 5;
+    numbers.append(10);
+    numbers[2] = 20;
+    print(sum(numbers));
+    return 0;
+};</code></pre>
+
+      <h3 id="example-file">Files</h3>
+      <pre><code>&lt;IMPORT&gt;MainLib&lt;IMPORT&gt;
+&lt;IMPORT&gt;StdFileIO&lt;IMPORT&gt;
+
+function&lt;int&gt; main() {
+    file log = file.open("/tmp/paper.log");
+    log.write("start");
+    log.append(" + more");
+
+    string buffer = alloc(4096);
+    print(log.read(buffer));
+    print(buffer);
+    return 0;
+};</code></pre>
+
+      <h3 id="example-rnd">Random numbers</h3>
+      <pre><code>&lt;IMPORT&gt;MainLib&lt;IMPORT&gt;
+&lt;IMPORT&gt;Rnd_O&lt;IMPORT&gt;
+
+function&lt;int&gt; main() {
+    string text = alloc(64);
+    dynamic roll = rnd(1, 6, text);
+    print("roll: " + text);
+    return 0;
+};</code></pre>
+
+      <p>More complete programs live in <code>examples/</code>; <code>examples/README.md</code> indexes them.</p>
+    </section>
+
+    <section>
+      <h2 id="grammar">Appendix: grammar at a glance</h2>
+      <p>
+        A compact EBNF sketch. Optional semicolons are handled by the parser at
+        line boundaries, before <code>}</code>, and at EOF.
+      </p>
+      <pre><code>program      = { import | function } EOF
+import       = "&lt;IMPORT&gt;" ident "&lt;IMPORT&gt;"
+function     = "function" "&lt;" type "&gt;" ident "(" [ param { "," param } ] ")" block [ ";" ]
+param        = type ":" ident
+type         = ( "void" | "bool" | "int" | "int8" | "int16" | "int32"
+               | "int64" | "float" | "double" | "string" | "wstring"
+               | "strutf16" | "char" | "dynamic" | "file"
+               | "Vector" "&lt;" type "&gt;" )
+               { "*" }
+block        = "{" { statement } "}"
+statement    = varDecl | ifStmt | whileStmt | returnStmt
+             | "break" [ ";" ] | "continue" [ ";" ] | block | exprStmt
+varDecl      = type [ ":" ] ident [ "=" expression ] [ ";" ]
+ifStmt       = "if" "(" expression ")" statement
+               [ "else" statement ]
+whileStmt    = "while" "(" expression ")" statement
+returnStmt   = "return" [ type ":" expression | expression ] [ ";" ]
+exprStmt     = expression [ ";" ]
+expression   = assignment
+assignment   = logicalOr [ ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" ) assignment ]
+logicalOr    = logicalAnd { "||" logicalAnd }
+logicalAnd   = bitOr { "&amp;&amp;" bitOr }
+bitOr        = bitXor { "|" bitXor }
+bitXor       = bitAnd { "^" bitAnd }
+bitAnd       = equality { "&amp;" equality }
+equality     = relational { ( "==" | "!=" ) relational }
+relational   = shift { ( "&lt;" | "&gt;" | "&lt;=" | "&gt;=" ) shift }
+shift        = additive { ( "&lt;&lt;" | "&gt;&gt;" ) additive }
+additive     = multiplicative { ( "+" | "-" ) multiplicative }
+multiplicative = unary { ( "*" | "/" | "%" ) unary }
+unary        = ( "!" | "-" | "+" | "~" ) unary
+             | type ":" unary
+             | postfix
+postfix      = primary { "." ident "(" [ arguments ] ")" | "[" expression "]" }
+primary      = literal | ident | ident "(" [ arguments ] ")" | "(" expression ")"
+arguments    = expression { "," expression }</code></pre>
+      <p class="muted">
+        The real parser also handles method-call receivers, cast lookahead,
+        <code>Vector&lt;Vector&lt;...&gt;&gt;</code> closing tokens and the
+        optional statement terminators described above.
+      </p>
+    </section>
+
+    <section>
+      <h2 id="quick-reference">Appendix: quick reference</h2>
+
+      <h3 id="quick-entry">Entry point and imports</h3>
+      <pre><code>function&lt;int&gt; main()
+function&lt;void&gt; main()
+function&lt;int&gt; main(int: argc)
+function&lt;int&gt; main(int: argc, Vector&lt;string&gt;: argv)
+function&lt;int&gt; main(int: argc, string*: argv)
+
+&lt;IMPORT&gt;MainLib&lt;IMPORT&gt;      print input getch alloc strlen
+&lt;IMPORT&gt;StdFileIO&lt;IMPORT&gt;    file file.open handle.open append write read
+&lt;IMPORT&gt;Rnd_O&lt;IMPORT&gt;        rnd
+&lt;IMPORT&gt;Vector&lt;IMPORT&gt;       Vector&lt;T&gt; append length indexing
+&lt;IMPORT&gt;Name&lt;IMPORT&gt;         exported functions from Name.o
+&lt;IMPORT&gt;assembly&lt;IMPORT&gt;     inline__asm__(...)
+&lt;C_IMPORT&gt;header&lt;C_IMPORT&gt;   #include for the C bridge
+&lt;C_LIB&gt;name&lt;C_LIB&gt;         link -lname
+
+__C__function&lt;T&gt; name(params) { raw C }   embedded C
+__C__function&lt;T&gt; name(params);             external C declaration
+
+paper compile file.paper --library [-o Name.o]</code></pre>
+
+      <h3 id="quick-types">Types</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Family</th><th>Types</th></tr></thead>
+          <tbody>
+            <tr><td>Integers</td><td><code>int8 int16 int32 int64 int bool char</code></td></tr>
+            <tr><td>Floating</td><td><code>float double</code></td></tr>
+            <tr><td>Strings</td><td><code>string wstring strutf16</code></td></tr>
+            <tr><td>Special</td><td><code>dynamic</code>, <code>T*</code>, <code>file</code>, <code>Vector&lt;T&gt;</code>, <code>void</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 id="quick-syntax">Syntax checklist</h3>
+      <ul>
+        <li>Declarations: <code>TYPE name = expr;</code> or <code>TYPE: name = expr;</code></li>
+        <li>Parameters: <code>TYPE: name</code>; returns: <code>function&lt;TYPE&gt;</code>.</li>
+        <li>Casts: <code>TYPE: unaryExpr</code>; return casts: <code>return TYPE: expr;</code></li>
+        <li>Calls: <code>f(a, b)</code>; methods: <code>receiver.method(a)</code>; indexing: <code>receiver[index]</code>.</li>
+        <li>Inline assembly: <code>inline__asm__(raw text);</code> with <code>&lt;IMPORT&gt;assembly&lt;IMPORT&gt;</code>.</li>
+        <li>C bridge: <code>&lt;C_IMPORT&gt;header&lt;C_IMPORT&gt;</code>, <code>&lt;C_LIB&gt;name&lt;C_LIB&gt;</code>, <code>__C__function&lt;T&gt; f(params) { raw C }</code> or <code>__C__function&lt;T&gt; f(params);</code>.</li>
+        <li>Semicolons optional at line boundaries, before <code>}</code>, and at EOF.</li>
+        <li>No top-level statements; only imports and functions.</li>
+      </ul>
+
+      <h3 id="quick-dynamic">Dynamic cheat sheet</h3>
+      <ul>
+        <li>Tags: 1 bool, 2 int, 3 double, 4 string, 5 wstring, 6 strutf16, 7 char.</li>
+        <li>Packs any non-pointer value; pointers, files and vectors are rejected.</li>
+        <li>Requires explicit casts to read concrete values, except truthiness to bool.</li>
+        <li>Arithmetic and ordering are runtime-checked; incompatible tags exit 1.</li>
+      </ul>
+    </section>
+
+    <section>
+      <h2 id="limitations">Limitations</h2>
+      <ul>
+        <li>Target is Linux x86-64 only; <code>getch</code> uses <code>termios</code>.</li>
+        <li>No structs, maps, classes, closures, exceptions, global variables, or operator overloading. <code>Vector&lt;T&gt;</code> is the only generic type. Cross-unit sharing uses compiled <code>.o</code> libraries, not source modules.</li>
+        <li>No <code>for</code>, <code>do</code>, <code>switch</code>, ternary, <code>++</code> or <code>--</code>.</li>
+        <li><code>wstring</code>/<code>strutf16</code> support literals, variables, printing and <code>==</code>/<code>!=</code>; string concatenation is <code>string</code> only, and static string ordering is not provided.</li>
+        <li>Inline assembly is raw text with no operand constraints, clobber tracking or relocation specifications. It can break the stack frame, calling convention or generated file; labels/directives are emitted verbatim and the compiler cannot verify register or memory effects.</li>
+        <li>C interoperability is executable-only; C imports/libs/functions are rejected in library mode. C declarations need a header prototype, C functions are not exported to libraries, function-pointer parameters/returns and C++ APIs are not supported directly, and <code>dynamic</code>/<code>file</code>/<code>Vector</code>/wide strings cannot cross the C boundary.</li>
+        <li>Pointers are opaque: no dereference, indexing or arithmetic. <code>file.read</code> and <code>rnd</code> accept pointer buffers but cannot check their size.</li>
+        <li><code>file.read</code> reads at most 4095 bytes from the start of the file per call and requires a 4096-byte buffer. <code>rnd</code> writes text into a caller buffer of at least 64 bytes.</li>
+        <li>Vector elements are 1..16 bytes; there is no Vector literal and no insert/remove/clear API. A declaration without an initializer allocates a vector, and vectors are never freed (no GC).</li>
+        <li><code>main</code> may take <code>argc</code> and either <code>Vector&lt;string&gt;</code> or raw <code>string*</code> <code>argv</code>; the raw form cannot be indexed in Paper.</li>
+        <li>No garbage collector. All heap allocations live for the process lifetime.</li>
+        <li>Integer overflow wraps at the destination width; <code>INT64_MIN / -1</code> traps via <code>idiv</code> overflow.</li>
+        <li>Library objects are ELF relocatables built by this compiler (<code>paperlib 1</code> metadata). Every non-<code>main</code> function is exported; there is no private visibility, namespacing or symbol versioning, and cyclic library dependencies are rejected. Objects must be rebuilt when the metadata format changes.</li>
+        <li>Library files must be named <code>&lt;ImportName&gt;.o</code> and are searched in <code>/lib/paper</code> (or <code>PAPER_LIBDIR</code>), the importing source's directory, the current directory and <code>PAPER_LIBPATH</code>. The default library directory may require write permission.</li>
+        <li>The compiler itself requires <code>g++</code>/GNU as at compile time; generated programs require libc and libstdc++.</li>
+      </ul>
+    </section>
+
+  </main>
+</div>
+
+<footer>
+  <span>Paper 0.7.0 · Language documentation</span>
+  <span>Source of truth: <code>README.md</code>, <code>AGENTS.md</code> and the tests under <code>tests/</code>.</span>
+</footer>
+
+<script>
+(() => {
+  const toc = document.getElementById("toc");
+  const headings = Array.from(document.querySelectorAll("main h2[id], main h3[id]"));
+  const links = new Map();
+
+  for (const heading of headings) {
+    const link = document.createElement("a");
+    link.href = "#" + heading.id;
+    link.textContent = heading.textContent.trim();
+    link.className = heading.tagName === "H2" ? "lvl2" : "lvl3";
+    toc.appendChild(link);
+    links.set(heading.id, link);
+  }
+
+  const progress = document.getElementById("progress-bar");
+  let activeId = null;
+
+  const setActive = (id) => {
+    if (id === activeId) return;
+    activeId = id;
+    for (const link of links.values()) link.classList.remove("active");
+    const current = links.get(id);
+    if (current) current.classList.add("active");
+  };
+
+  const update = () => {
+    const doc = document.documentElement;
+    const max = doc.scrollHeight - doc.clientHeight;
+    progress.style.width = max > 0 ? ((doc.scrollTop / max) * 100).toFixed(2) + "%" : "0%";
+
+    const marker = window.scrollY + 140;
+    let current = headings.length ? headings[0].id : null;
+    for (const heading of headings) {
+      const top = heading.getBoundingClientRect().top + window.scrollY;
+      if (top <= marker) current = heading.id;
+      else break;
+    }
+    if (current) setActive(current);
+  };
+
+  let scheduled = false;
+  window.addEventListener("scroll", () => {
+    if (scheduled) return;
+    scheduled = true;
+    window.requestAnimationFrame(() => {
+      scheduled = false;
+      update();
+    });
+  }, { passive: true });
+
+  window.addEventListener("resize", update);
+  update();
+})();
+</script>
+</body>
+</html>

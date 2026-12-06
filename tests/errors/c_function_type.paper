@@ -1,0 +1,6 @@
+__C__function<void> bad(dynamic: value) {
+}
+
+function<int> main() {
+    return 0;
+};

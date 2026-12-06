@@ -1,0 +1,9 @@
+<IMPORT>MainLib<IMPORT>
+
+function<int> main() {
+    dynamic a = 5;
+    a = "hello"
+    print(a)
+    print("optional line terminators")
+    return 0;
+};

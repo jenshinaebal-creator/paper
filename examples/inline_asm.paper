@@ -1,0 +1,16 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>assembly<IMPORT>
+
+function<int> answer() {
+    inline__asm__(
+        mov rax, 42
+        leave
+        ret
+    );
+};
+
+function<int> main() {
+    print(answer());
+    inline__asm__(nop);
+    return 0;
+};

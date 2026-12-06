@@ -1,0 +1,13 @@
+<IMPORT>MainLib<IMPORT>
+
+function<int> main() {
+    print("name:");
+    string buffer = alloc(4096);
+    input(buffer);
+    print("hi " + buffer);
+    print("key:");
+    string key = alloc(2);
+    getch(key);
+    print(key);
+    return 0;
+};

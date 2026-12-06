@@ -1,0 +1,9 @@
+<IMPORT>MainLib<IMPORT>
+
+function<int> add(int: a, int: b) {
+    return a + b;
+};
+
+function<string> banner(string: text) {
+    return "== " + text + " ==";
+};

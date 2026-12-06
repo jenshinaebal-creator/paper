@@ -1,0 +1,4 @@
+function<int> main() {
+    char letter = char: "x";
+    return 0;
+};

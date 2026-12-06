@@ -1,0 +1,21 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Vector<IMPORT>
+<IMPORT>mathlib<IMPORT>
+
+function<int> main() {
+    print(add(1, 2));
+    print(join("paper", " library"));
+    print(average(2.0, 4.0));
+    print(identity("tagged"));
+    show("called");
+
+    Vector<int> values;
+    values.append(3);
+    values.append(4);
+    print(sum(values));
+
+    print(helper(5));
+    print(doubled(5));
+    print(seven());
+    return 0;
+};

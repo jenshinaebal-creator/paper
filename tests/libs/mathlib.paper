@@ -1,0 +1,47 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Vector<IMPORT>
+<IMPORT>assembly<IMPORT>
+
+function<int> helper(int: x) {
+    return x * 2;
+};
+
+function<int> add(int: a, int: b) {
+    return a + b;
+};
+
+function<int> doubled(int: x) {
+    return helper(x);
+};
+
+function<string> join(string: a, string: b) {
+    return a + b;
+};
+
+function<double> average(double: a, double: b) {
+    return double: (a + b) / 2.0;
+};
+
+function<dynamic> identity(dynamic: value) {
+    return value;
+};
+
+function<void> show(string: text) {
+    print("[lib] " + text);
+};
+
+function<int> sum(Vector<int>: values) {
+    int total = 0;
+    int i = 0;
+    while (i < values.length()) {
+        total += values[i];
+        i += 1;
+    };
+    return total;
+};
+
+function<int> seven() {
+    inline__asm__(mov rax, 7);
+    inline__asm__(leave);
+    inline__asm__(ret);
+};

@@ -1,0 +1,5 @@
+<IMPORT>MainLib<IMPORT>
+
+function<int> main() {
+    print("missing semicolon") return 0;
+};

@@ -1,0 +1,8 @@
+<IMPORT>MainLib<IMPORT>
+
+function<int> main() {
+    dynamic value = "text";
+    int number = int: value;
+    print(number);
+    return 0;
+};

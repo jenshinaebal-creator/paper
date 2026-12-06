@@ -1,0 +1,8 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Vector<IMPORT>
+
+function<int> main() {
+    Vector<int> values;
+    values.append("not an int");
+    return 0;
+};

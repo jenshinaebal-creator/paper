@@ -1,0 +1,54 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Vector<IMPORT>
+
+function<void> pushTail(Vector<int>: values) {
+    values.append(99);
+};
+
+function<int> main() {
+    Vector<int> intvector;
+    intvector[0] = 5;
+    intvector.append(10);
+    intvector[2] = 20;
+    print(intvector[0]);
+    print(intvector[1]);
+    print(intvector[2]);
+    print(intvector.length());
+
+    intvector.append(30);
+    pushTail(intvector);
+    print(intvector.length());
+    print(intvector[4]);
+
+    Vector<string> names;
+    names.append("paper");
+    names.append("vector");
+    print(names[0] + " " + names[1]);
+    print(names.length());
+
+    Vector<double> values;
+    values.append(1.5);
+    values.append(double: 3);
+    print(values[0] + values[1]);
+
+    Vector<dynamic> mixed;
+    mixed.append(7);
+    mixed.append("dyn");
+    print(mixed[0]);
+    print(mixed[1]);
+
+    Vector<bool> flags;
+    flags[3] = true;
+    print(flags.length());
+    print(flags[0]);
+    print(flags[3]);
+
+    Vector<Vector<int>> grid;
+    Vector<int> row;
+    row.append(1);
+    grid.append(row);
+    grid[0].append(2);
+    print(grid[0][1]);
+    print(grid[0].length());
+    return 0;
+};

@@ -1,0 +1,6 @@
+<IMPORT>assembly<IMPORT>
+
+function<int> main() {
+    inline__asm__();
+    return 0;
+};

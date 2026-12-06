@@ -1,0 +1,7 @@
+function<double> value() {
+    return int: 3;
+};
+
+function<int> main() {
+    return 0;
+};

@@ -1,0 +1,40 @@
+<IMPORT>MainLib<IMPORT>
+
+function<float> half(float: value) {
+    return float: (value / 2.0);
+};
+
+function<int> main() {
+    double a = 1.5;
+    double b = 2.0;
+    print(a + b);
+    print(a - b);
+    print(a * b);
+    print(a / b);
+    print(a < b);
+    print(a <= 1.5);
+    print(a > b);
+    print(a == 1.5);
+    print(a != b);
+    print(-a);
+
+    float f = 2.5;
+    print(f);
+    print(half(5.0));
+
+    double whole = 7.0;
+    print(int: whole);
+    print(int: 7.9);
+    print(double: 12);
+    print(float: 3);
+
+    int comparisons = 0;
+    if (2.5 > 2) {
+        comparisons += 1;
+    };
+    if (int: 2.9 == 2) {
+        comparisons += 1;
+    };
+    print(comparisons);
+    return 0;
+};
