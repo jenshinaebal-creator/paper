@@ -5,6 +5,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace paper {
@@ -15,11 +16,34 @@ struct LibraryFunction {
     std::vector<TypePtr> params;
 };
 
+// A struct or class exported by a library. Field types stay as metadata
+// spellings until the whole section has been read, so a field typed as another
+// struct in the same object resolves regardless of declaration order.
+struct LibraryStruct {
+    std::string name;
+    bool isClass = false;
+    int size = 0;
+    std::vector<std::tuple<std::string, std::string, int, bool>> fields;
+};
+
+struct LibraryMethod {
+    std::string owner;
+    std::string name;
+    std::string returnType;
+    std::vector<std::string> params;
+};
+
 struct LibraryInfo {
     std::string name;
     std::string objectPath;
     std::vector<std::string> imports;
+    // `<C_LIB>` names recorded by the library itself. The consumer adds these to
+    // its link line, because the library's bridge object is merged into the same
+    // `.o` and its C symbols stay undefined until then.
+    std::vector<std::string> cLibs;
     std::vector<LibraryFunction> functions;
+    std::vector<LibraryStruct> structs;
+    std::vector<LibraryMethod> methods;
 };
 
 using LibraryMap = std::map<std::string, LibraryInfo>;

@@ -63,6 +63,10 @@ bool Parser::isTypeWord(const std::string &word) {
            word == "Vector";
 }
 
+bool Parser::isTypeName(const std::string &word) const {
+    return isTypeWord(word) || structNames_.count(word) != 0;
+}
+
 TypePtr Parser::typeFromWord(const std::string &word) {
     if (word == "void") return types::voidType();
     if (word == "bool") return types::boolType();
@@ -82,7 +86,7 @@ TypePtr Parser::typeFromWord(const std::string &word) {
 }
 
 bool Parser::looksLikeCast() {
-    if (!(check(Tok::Ident) && isTypeWord(peek().text))) return false;
+    if (!(check(Tok::Ident) && isTypeName(peek().text))) return false;
     size_t saved = pos_;
     parseType();
     bool isCast = check(Tok::Colon);
@@ -102,7 +106,10 @@ TypePtr Parser::parseType() {
         type = types::vectorOf(element);
     } else {
         type = typeFromWord(word.text);
-        if (!type) error(word, "'" + word.text + "' is not a type");
+        // Anything that is not a builtin type is a struct/class name. The parser
+        // cannot know every declaration yet, so it accepts any identifier here
+        // and sema rejects names that were never declared.
+        if (!type) type = types::structType(word.text);
     }
     while (match(Tok::Star)) type = types::pointerTo(type);
     return type;
@@ -217,8 +224,87 @@ std::shared_ptr<FunctionInfo> Parser::parseCFunction() {
     return fn;
 }
 
-std::shared_ptr<BlockStmt> Parser::parseBlock() {
-    const Token &open = expect(Tok::LBrace, "'{'");
+// Structs and classes are the same declaration; they differ only in the default
+// member visibility (public for struct, private for class) and in whether
+// `T.member` may be reached from outside a method.
+void Parser::parseStruct(Program &program, bool isClass) {
+    const Token &start = advanceToken(); // struct / class
+    const Token &name = expect(Tok::Ident, "a struct or class name");
+    if (isTypeWord(name.text))
+        error(name, "'" + name.text + "' is a builtin type name");
+    match(Tok::Assign); // `struct Mouse = {` is accepted
+    expect(Tok::LBrace, "'{' after the struct or class name");
+
+    auto info = std::make_shared<StructInfo>();
+    info->name = name.text;
+    info->isClass = isClass;
+    info->line = start.line;
+    info->col = start.col;
+
+    bool isPrivate = isClass; // class defaults to private, struct to public
+    while (!check(Tok::RBrace)) {
+        if (check(Tok::Eof)) error(peek(), "unterminated struct; expected '}'");
+        if (match(Tok::Semi)) continue;
+        if (checkWord("public")) {
+            advanceToken();
+            isPrivate = false;
+            match(Tok::Colon);
+            continue;
+        }
+        if (checkWord("private")) {
+            advanceToken();
+            isPrivate = true;
+            match(Tok::Colon);
+            continue;
+        }
+        if (checkWord("function")) {
+            auto fn = parseFunction();
+            fn->owner = info->name;
+            fn->isMethod = true;
+            fn->isPrivate = isPrivate;
+            fn->line = fn->line ? fn->line : start.line;
+            program.functions.push_back(fn);
+            continue;
+        }
+        FieldInfo field;
+        field.type = parseType();
+        const Token &fname = expect(Tok::Ident, "a field name");
+        field.name = fname.text;
+        field.isPrivate = isPrivate;
+        field.line = fname.line;
+        field.col = fname.col;
+        if (match(Tok::Assign)) field.init = parseExpression();
+        expectStatementEnd("field declaration");
+        for (const auto &existing : info->fields) {
+            if (existing.name == field.name)
+                error(fname, "duplicate field '" + field.name + "'");
+        }
+        info->fields.push_back(field);
+    }
+    expect(Tok::RBrace, "'}' after struct body");
+    match(Tok::Semi);
+
+    for (const auto &existing : program.structs) {
+        if (existing->name == info->name)
+            error(name, "duplicate struct '" + info->name + "'");
+    }
+    program.structs.push_back(info);
+    structNames_.insert(info->name);
+}
+
+// Variable declarations can start with a struct name, and a function may be
+// declared before the struct it uses. Scanning the type names up front keeps
+// statement dispatch from needing the declaration order.
+void Parser::scanTypeNames() {
+    for (size_t i = 0; i + 1 < tokens_.size(); ++i) {
+        if (tokens_[i].kind != Tok::Ident) continue;
+        if (tokens_[i].text != "struct" && tokens_[i].text != "class") continue;
+        if (tokens_[i + 1].kind == Tok::Ident)
+            structNames_.insert(tokens_[i + 1].text);
+    }
+}
+
+std::shared_ptr<BlockStmt> Parser::parseBlock() {    const Token &open = expect(Tok::LBrace, "'{'");
     auto block = std::make_shared<BlockStmt>();
     block->line = open.line;
     block->col = open.col;
@@ -242,8 +328,12 @@ StmtPtr Parser::parseStatement() {
         if (word == "return") return parseReturn();
         if (word == "break") return parseBreak();
         if (word == "continue") return parseContinue();
-        if (isTypeWord(word) && !(word == "file" && peek(1).kind == Tok::Dot))
+        if (isTypeName(word) &&
+            !(word == "file" && peek(1).kind == Tok::Dot))
             return parseVarDecl();
+        // `Name Name` is never a valid expression, so it is a declaration even
+        // when the type is not declared yet; sema reports the unknown type.
+        if (peek(1).kind == Tok::Ident) return parseVarDecl();
     }
     return parseExprStatement();
 }
@@ -394,8 +484,9 @@ ExprPtr Parser::parseAssignment() {
     else return lhs;
 
     const Token &at = peek();
-    if (lhs->kind != Expr::Kind::Var && lhs->kind != Expr::Kind::Index)
-        error(at, "assignment target must be a variable or a Vector element");
+    if (lhs->kind != Expr::Kind::Var && lhs->kind != Expr::Kind::Index &&
+        lhs->kind != Expr::Kind::Member)
+        error(at, "assignment target must be a variable, a field or a Vector element");
     advanceToken();
     ExprPtr rhs = parseAssignment();
 
@@ -628,13 +719,22 @@ ExprPtr Parser::parsePrimary() {
 ExprPtr Parser::parsePostfix(ExprPtr expr) {
     for (;;) {
         if (match(Tok::Dot)) {
-            const Token &name = expect(Tok::Ident, "a method name");
-            expect(Tok::LParen, "'(' after method name");
+            const Token &name = expect(Tok::Ident, "a field or method name");
+            if (!check(Tok::LParen)) {
+                auto member = std::make_shared<Expr>(Expr::Kind::Member);
+                member->line = name.line;
+                member->col = name.col;
+                member->name = name.text;
+                member->a = std::move(expr);
+                expr = member;
+                continue;
+            }
             auto call = std::make_shared<Expr>(Expr::Kind::Call);
             call->line = name.line;
             call->col = name.col;
             call->name = name.text;
             call->receiver = std::move(expr);
+            expect(Tok::LParen, "'(' after method name");
             call->args = parseArguments();
             expr = call;
             continue;
@@ -672,6 +772,7 @@ std::vector<ExprPtr> Parser::parseArguments() {
 
 std::shared_ptr<Program> Parser::parse() {
     auto program = std::make_shared<Program>();
+    scanTypeNames();
     while (!check(Tok::Eof)) {
         pendingTypeCloses_ = 0;
         if (check(Tok::Semi)) {
@@ -696,6 +797,14 @@ std::shared_ptr<Program> Parser::parse() {
         }
         if (checkWord("__C__function")) {
             program->functions.push_back(parseCFunction());
+            continue;
+        }
+        if (checkWord("struct")) {
+            parseStruct(*program, false);
+            continue;
+        }
+        if (checkWord("class")) {
+            parseStruct(*program, true);
             continue;
         }
         error(peek(),

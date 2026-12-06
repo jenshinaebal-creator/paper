@@ -39,6 +39,9 @@ Run any example with:
 | `fileio.paper` | File handles, write/append/read, optional path from `argv[1]`. |
 | `inline_asm.paper` | Raw `inline__asm__` block with a direct `leave; ret` return. |
 | `c_ffi.paper` | Embedded C, external C declarations, `C_LIB`, floats and pointers. |
+| `math.paper` | The bundled pure-Paper `math` library: `isqrt`, `gcd`, `sqrt`, `hypot`. |
+| `structs.paper` | `struct` / `class`, field defaults, `public`/`private`, methods, `this` and `T*` handles. |
+| `paperwindow.paper` | The bundled X11 `PaperWindow` library: exported class, window loop, capped by `argv[1]`. |
 
 `paper run` forwards arguments after `--` to the program:
 
@@ -60,6 +63,14 @@ The compiler itself and every generated program target Linux x86-64 and need
 
 Library examples live in `library/`. Compile `library/mathlib.paper` with
 `--library` first, then run `library/app.paper`; see `library/README.md`.
+
+`math.paper` imports the bundled `math` library, which `./install.sh` compiles
+into `/lib/paper/math.o`. Until it is installed, run the example with
+`PAPER_LIBDIR` pointing at a directory containing `math.o`.
+
+`paperwindow.paper` imports `PaperWindow`, installed as `PaperWindow.o` by the
+same script; it links `libX11.so.6` and exits 1 with a message when no display
+is available. The optional argument caps the polling loop.
 
 The OpenGL/GLFW starter lives in `opengl/` and requires GLFW dev libraries; see
 `opengl/README.md`.

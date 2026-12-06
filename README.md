@@ -28,6 +28,9 @@ make                      # build the compiler
 ./paper run examples/args.paper -- one two
 ./paper run examples/inline_asm.paper
 ./paper run examples/c_ffi.paper
+./paper run examples/math.paper
+./paper run examples/structs.paper
+./paper run examples/paperwindow.paper -- 5
 ./paper compile examples/library/mathlib.paper --library
 ./paper run examples/library/app.paper
 ./paper asm examples/hello.paper | head -40
@@ -38,6 +41,14 @@ make test                 # end-to-end cases
 `examples/README.md` indexes every example, the supported `main` signatures and
 argv usage. `docs.html` is a complete, self-contained language reference you can
 open in a browser.
+
+`./install.sh` builds the compiler, installs it to `/bin/paper`, and compiles
+every bundled library into `/lib/paper`. `PAPER_BINDIR` and `PAPER_LIBDIR`
+override both locations:
+
+```sh
+./install.sh
+```
 
 Requirements: Linux x86-64, a C++17 compiler for the compiler itself, and
 `g++` + GNU `as` on `PATH` at compile time (the driver assembles the emitted
@@ -166,8 +177,16 @@ function<int> main() {
   directories in `PAPER_LIBPATH`.
 * The `.o` is a normal relocatable ELF object. It contains the compiled
   functions and a non-loadable `.paper_exports` section with the library name,
-  imports and exported function signatures. Runtime symbols stay undefined until
-  the consumer links them.
+  imports, exported function signatures, exported struct layouts and method
+  signatures. Runtime symbols stay undefined until the consumer links them.
+* Struct and class metadata records the kind, size and every field's name, type,
+  offset and privacy (`struct Mouse struct 16 x:int64:0,y:int64:8`). Method
+  metadata records the owner, name, return type and parameters, excluding the
+  hidden `this` (`method PaperWindow init bool int64,int64,string`). Imported
+  structs can be declared, read, written, passed as `T*` and used to call
+  methods; a library struct that collides with a consumer struct is an error.
+* Field default expressions and private-method visibility are not part of the
+  metadata: an imported struct starts zeroed, and imported methods are callable.
 * `paper check file.paper --library` type-checks a library without producing an
   object; `paper asm file.paper --library` prints its assembly including export
   metadata.
@@ -185,6 +204,103 @@ paper run app.paper
 The importer links `mathlib.o` together with the consumer's assembly and the
 runtime object. If `mathlib.paper` imports another custom library, the resolver
 also links that library's object.
+
+### Bundled math library
+
+`math/math.paper` is the first bundled library and it is written entirely in
+Paper — no `<C_IMPORT>`, no libm. `./install.sh` compiles it into
+`/lib/paper/math.o`, so a consumer only needs:
+
+```paper
+<IMPORT>MainLib<IMPORT>
+<IMPORT>math<IMPORT>
+
+function<int> main() {
+    print(math_isqrt(144));      // 12
+    print(math_gcd(1071, 462));  // 21
+    print(math_sqrt(2.0));       // 1.41421
+    return 0;
+};
+```
+
+Every function is exported, so the `math_` prefix is what keeps the library from
+colliding with a consumer's own functions (a collision is a hard
+`duplicate function` error).
+
+| Function | Result |
+|---|---|
+| `math_abs(int64)` | absolute value |
+| `math_imin` / `math_imax(int64, int64)` | integer minimum / maximum |
+| `math_clamp(int64, lo, hi)` | clamp into `[lo, hi]` |
+| `math_sign(int64)` | `-1`, `0` or `1` |
+| `math_is_even(int64)` | `bool` |
+| `math_gcd` / `math_lcm(int64, int64)` | Euclidean gcd, least common multiple |
+| `math_ipow(int64, int64)` | exponentiation by squaring; negative exponents return 1 |
+| `math_isqrt(int64)` | largest `r` with `r*r <= n`, exact integer arithmetic |
+| `math_log2(int64)` | floor of log2, `-1` for `n <= 0` |
+| `math_fabs` / `math_fmin` / `math_fmax(double)` | double variants |
+| `math_sqrt(double)` | Newton's method; returns 0 for `x <= 0` |
+| `math_trunc` / `math_floor` / `math_ceil` / `math_round(double)` | rounding, half away from zero |
+| `math_fmod(double, double)` | `x - trunc(x/y)*y` |
+| `math_lerp(a, b, t)` | `a + (b - a) * t` |
+| `math_deg2rad` / `math_rad2deg(double)` | angle conversion |
+| `math_hypot(double, double)` | `sqrt(a*a + b*b)` without intermediate overflow |
+
+Two limits are deliberate and documented in the source:
+
+* `math_sqrt` returns `0` for negative input, because Paper has no NaN and
+  `0.0 / 0.0` traps at runtime.
+* `math_fmod` is only accurate while `x / y` fits in `int64`. Paper's `%` is
+  integer-only, so range reduction past that bound cannot be expressed. This is
+  also why there is no `sin`/`cos`/`pow` here: they need accurate range
+  reduction and `log`/`exp`, which the language cannot currently write without
+  lying about precision.
+
+### Bundled PaperWindow library
+
+`PaperWindow/PaperWindow.paper` wraps Xlib and is compiled by `./install.sh`
+into `/lib/paper/PaperWindow.o`. It is the end-to-end proof of exported structs
+and methods: the consumer declares `PaperWindow` and `Mouse` using only the
+object's metadata.
+
+```paper
+<IMPORT>MainLib<IMPORT>
+<IMPORT>PaperWindow<IMPORT>
+
+function<int> main() {
+    PaperWindow window;
+    if (!window.init(800, 600, "PaperWindow")) {
+        print("no display");
+        return 1;
+    }
+
+    Mouse mouse;
+    int64 frames = 0;
+    while (window.Poll()) {
+        window.GetMouseWithinWindow(mouse);
+        print(mouse.x);
+        print(mouse.y);
+        frames += 1;
+        if (frames >= 5) { break; };
+    }
+    window.Close();
+    return 0;
+};
+```
+
+| Member | Signature | Behaviour |
+|---|---|---|
+| `init` | `bool init(int w, int h, string title)` | Opens the default display, creates the window, selects `StructureNotifyMask \| ButtonPressMask`, maps and flushes it. False when there is no display. |
+| `GetMouseWithinWindow` | `void GetMouseWithinWindow(Mouse* mouse)` | `XQueryPointer` through an embedded C body that packs x/y into one word; writes the struct fields. |
+| `Poll` | `bool Poll()` | Drains queued events; false after `DestroyNotify` or without a display. Never blocks. |
+| `Close` | `void Close()` | Destroys the window, closes the display, clears the handle. |
+
+`Mouse` is `struct Mouse { int x; int y; }`, exported alongside the class. Xlib
+is declared with `__C__function`; `<C_LIB>-l:libX11.so.6<C_LIB>` is recorded
+verbatim in `clib` metadata so the consumer links the runtime soname without
+needing a `libX11.so` developer symlink. `examples/paperwindow.paper` takes an
+iteration cap from `argv[1]` and exits non-zero with a message when no display
+exists, so it builds and runs headless without hanging.
 
 ### Inline assembly
 
@@ -292,8 +408,38 @@ arguments work without exposing the platform C calling convention to Paper.
 Pointer parameters/returns are `void*`; casts are the author's responsibility.
 
 C functions are compilation-unit local: they are callable from Paper code in
-the same source, but are not exported by `paper compile --library`. C
-interoperability is currently rejected in library mode.
+the same source, but are not exported by `paper compile --library`.
+
+C interoperability also works in libraries. `paper compile --library` compiles
+the bridge, merges it into the library object with `ld -r`, and records every
+`<C_LIB>` as a `clib` entry in `.paper_exports`. A consumer importing the
+library gets those `-l` flags automatically and never needs the header:
+
+```paper
+// cmathlib.paper -> /lib/paper/cmathlib.o (bridge merged in)
+<C_IMPORT>math.h<C_IMPORT>
+<C_LIB>m<C_LIB>
+
+__C__function<double> sqrt(double: value);
+
+function<double> cmath_sqrt(double: x) {
+    return sqrt(x);
+}
+```
+
+```paper
+<IMPORT>MainLib<IMPORT>
+<IMPORT>cmathlib<IMPORT>
+
+function<int> main() {
+    print(cmath_sqrt(2.0));   // 1.41421
+    return 0;
+};
+```
+
+Wrapper symbols carry the library name (`paper_cwrap_cmathlib_sqrt`), so two
+libraries may wrap the same C function without a duplicate-symbol error.
+`--c-include` and `--c-flag` apply to `paper compile --library` as well.
 
 Extra compiler/linker controls:
 
@@ -378,6 +524,67 @@ Vector<int> numbers;
 * Declarations are scoped; inner blocks may shadow outer names, redeclaration in
   the same scope is an error.
 * There are no global variables and no top-level executable code.
+
+### Structs and classes
+
+```paper
+struct mouse {
+    int x;
+    int y;
+    dynamic label = "67";
+}
+
+class counter {
+private int64 hidden = 41;
+public int64 step = 1;
+
+private function<int64> raw() {
+    return hidden;
+}
+
+public function<int64> bump() {
+    hidden = hidden + 1;
+    return raw() + step;
+}
+}
+
+function<int> main() {
+    mouse m;
+    m.x = 10;
+    m.y = 20;
+    print(m.x + m.y);   // 30
+
+    counter c;
+    print(c.bump());    // 43
+    print(c.bump());    // 44
+    return 0;
+};
+```
+
+* `struct Name { ... }` and `class Name { ... }` declare an object type; the
+  optional `=` before `{` is accepted. Members are separated by newlines and/or
+  `;`.
+* Members are `TYPE name;`, `TYPE name = <constant>;` or a method
+  `function<TYPE> name(params) { ... }`.
+* `public` / `private` prefixes a member and applies to the members that follow.
+  A `struct` defaults to public, a `class` to private.
+* Private fields and methods are reachable only from a method of the same type.
+* Fields sit on 8-byte slots in declaration order (`dynamic` uses 16), and the
+  object size is their sum.
+* A struct or class value is an 8-byte **handle** to a heap object, like
+  `Vector` and `file`. Declaring a local allocates it and applies each field's
+  declared default; assigning or passing it copies the handle, so two names
+  refer to the same object. `Name` converts implicitly to a `Name*` parameter.
+* `value.field`, `handle.field` and `this.field` all read the same way, and
+  `value.field = x` (including `+=`) is a valid assignment target.
+* Inside a method, a bare `field` means `this.field`, and a bare call to a
+  sibling method means `this.method(...)`.
+
+Not supported yet: inheritance, constructors with parameters, static methods,
+struct literals, `Vector<Struct>` and structs in `dynamic` or C signatures.
+Struct layouts and method signatures are exported to compiled libraries.
+Field defaults and method privacy are not, so an imported struct starts with
+zeroed fields and its methods are callable.
 
 ### Functions
 
@@ -664,9 +871,12 @@ without the runtime.
 
 * Target: Linux x86-64 only (generated code and the runtime use Linux/glibc
   facilities such as `termios` for `getch`).
-* No structs, maps, classes, closures, exceptions, global variables, or operator
-  overloading. `Vector<T>` is the only generic type. User code sharing is
+* No maps, closures, exceptions, global variables, or operator overloading.
+  `Vector<T>` is the only generic type; structs and classes have no inheritance,
+  no parameterised constructors and no static methods. User code sharing is
   through compiled libraries, not modules or source imports.
+* A struct or class value is a heap handle, so assigning it or passing it as an
+  argument shares storage rather than copying the object.
 * `wstring`/`strutf16` support literals, variables, printing and `==`/`!=`;
   string concatenation is `string` only.
 * Pointers are opaque buffers: no dereference syntax, indexing, or arithmetic.
@@ -687,15 +897,18 @@ without the runtime.
   metadata). All non-`main` functions are exported; there is no private
   visibility, namespacing or versioning. Imported functions share the global
   function namespace and cannot clash with runtime or other imported functions.
+  Struct layouts and method signatures are exported; field defaults and
+  private-method visibility are not, so imported struct fields start zeroed and
+  imported methods are callable.
 * Custom library files must be named `<ImportName>.o` and are searched in
   `/lib/paper` (or `PAPER_LIBDIR`), the importing source's directory, the
   current directory and `PAPER_LIBPATH`. The default library output directory
   needs write permission; set `PAPER_LIBDIR` or use `-o <path>` otherwise.
-* C interoperability is limited to executable compilation units. C functions
-  and C imports/libs are rejected in `paper compile --library` mode for now.
-  External C declarations require a header prototype; C functions are not
-  exported to libraries. `dynamic`, `file`, `Vector<T>` and wide string types
-  cannot cross the C boundary.
+* C interoperability works in executables and libraries. External C
+  declarations require a header prototype; C functions are not exported to
+  library consumers (expose them through Paper wrappers). `dynamic`, `file`,
+  `Vector<T>` and wide string types cannot cross the C boundary, and
+  function-pointer parameters/returns are not supported.
 * Inline assembly is raw text with no operand constraints or clobber tracking.
   It can break the stack frame, calling convention, or generated file if used
   carelessly; the compiler cannot verify register or memory effects.

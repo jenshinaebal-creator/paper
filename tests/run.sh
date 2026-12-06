@@ -131,16 +131,84 @@ else
     fail=$((fail + 1))
 fi
 
-if ./paper compile tests/cases/c_ffi.paper --library -o "$tmp/c_library.o" \
+# C interoperability inside a library: the bridge is compiled into the object and
+# the <C_LIB> name is recorded in .paper_exports, so the consumer links -lm
+# without ever seeing the header.
+if PAPER_LIBDIR="$libdir" ./paper compile tests/libs/cmathlib.paper --library \
     >"$tmp/out" 2>"$tmp/err"; then
-    echo "FAIL C library mode: compiled successfully"
-    fail=$((fail + 1))
-elif ! grep -qF "C interoperability is not supported in library mode" "$tmp/err"; then
-    echo "FAIL C library mode: wrong error"
+    pass=$((pass + 1))
+else
+    echo "FAIL C library compile"
     sed 's/^/    /' "$tmp/err"
+    fail=$((fail + 1))
+fi
+
+if ! grep -a -q "clib m" "$libdir/cmathlib.o"; then
+    echo "FAIL C library metadata: missing 'clib m'"
     fail=$((fail + 1))
 else
     pass=$((pass + 1))
+fi
+
+if ! nm "$libdir/cmathlib.o" | grep -q "paper_cwrap_cmathlib_sqrt"; then
+    echo "FAIL C library metadata: wrapper symbol is not prefixed"
+    fail=$((fail + 1))
+else
+    pass=$((pass + 1))
+fi
+
+if PAPER_LIBDIR="$libdir" PAPER_LIBPATH="$libdir" \
+    ./paper run tests/libs/cmath_consumer.paper \
+    >"$tmp/out" 2>"$tmp/err" &&
+    diff -u tests/libs/cmath_consumer.expect "$tmp/out" >"$tmp/diff"; then
+    pass=$((pass + 1))
+else
+    echo "FAIL C library consumer"
+    sed 's/^/    /' "$tmp/diff" 2>/dev/null || sed 's/^/    /' "$tmp/err"
+    fail=$((fail + 1))
+fi
+
+# Struct and method metadata: the consumer must be able to declare the imported
+# struct, touch its fields, call its methods and pass it to a `T*` parameter.
+if PAPER_LIBDIR="$libdir" ./paper compile tests/libs/structlib.paper --library \
+    >"$tmp/out" 2>"$tmp/err"; then
+    pass=$((pass + 1))
+else
+    echo "FAIL struct library compile"
+    sed 's/^/    /' "$tmp/err"
+    fail=$((fail + 1))
+fi
+
+if ! grep -a -q "struct Vec2 struct 16 x:int64:0,y:int64:8" "$libdir/structlib.o"; then
+    echo "FAIL struct library metadata: missing struct layout"
+    fail=$((fail + 1))
+else
+    pass=$((pass + 1))
+fi
+
+if ! grep -a -q "method Counter add int64 int64" "$libdir/structlib.o"; then
+    echo "FAIL struct library metadata: missing method signature"
+    fail=$((fail + 1))
+else
+    pass=$((pass + 1))
+fi
+
+if ! grep -a -q "struct Box struct 8 corner:Vec2:0" "$libdir/structlib.o"; then
+    echo "FAIL struct library metadata: missing forward-declared field type"
+    fail=$((fail + 1))
+else
+    pass=$((pass + 1))
+fi
+
+if PAPER_LIBDIR="$libdir" PAPER_LIBPATH="$libdir" \
+    ./paper run tests/libs/struct_consumer.paper \
+    >"$tmp/out" 2>"$tmp/err" &&
+    diff -u tests/libs/struct_consumer.expect "$tmp/out" >"$tmp/diff"; then
+    pass=$((pass + 1))
+else
+    echo "FAIL struct library consumer"
+    sed 's/^/    /' "$tmp/diff" 2>/dev/null || sed 's/^/    /' "$tmp/err"
+    fail=$((fail + 1))
 fi
 
 if ./paper compile tests/libs/bad_main.paper --library -o "$tmp/bad_main.o" \
@@ -178,6 +246,28 @@ elif ! grep -qF "cannot find Paper library 'missinglib.o'" "$tmp/err"; then
     fail=$((fail + 1))
 else
     pass=$((pass + 1))
+fi
+
+# The bundled math library is pure Paper: compile it into the temporary store
+# and check the results against the same values libm would produce.
+if PAPER_LIBDIR="$libdir" ./paper compile math/math.paper --library \
+    >"$tmp/out" 2>"$tmp/err"; then
+    pass=$((pass + 1))
+else
+    echo "FAIL math library compile"
+    sed 's/^/    /' "$tmp/err"
+    fail=$((fail + 1))
+fi
+
+if PAPER_LIBDIR="$libdir" PAPER_LIBPATH="$libdir" \
+    ./paper run tests/libs/math_consumer.paper \
+    >"$tmp/out" 2>"$tmp/err" &&
+    diff -u tests/libs/math_consumer.expect "$tmp/out" >"$tmp/diff"; then
+    pass=$((pass + 1))
+else
+    echo "FAIL math library consumer"
+    sed 's/^/    /' "$tmp/diff" 2>/dev/null || sed 's/^/    /' "$tmp/err"
+    fail=$((fail + 1))
 fi
 
 if ./paper build tests/cases/hello.paper -o "$tmp/hello" >"$tmp/out" 2>"$tmp/err"; then

@@ -1,0 +1,21 @@
+<C_IMPORT>math.h<C_IMPORT>
+<C_LIB>m<C_LIB>
+
+__C__function<double> sqrt(double: value);
+__C__function<double> fabs(double: value);
+
+__C__function<int64> embedded_double(int64: value) {
+    return value * 2;
+}
+
+function<double> cmath_sqrt(double: x) {
+    return sqrt(x);
+}
+
+function<double> cmath_abs(double: x) {
+    return fabs(x);
+}
+
+function<int64> cmath_twice(int64: x) {
+    return embedded_double(x);
+}

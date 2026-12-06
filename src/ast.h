@@ -39,7 +39,8 @@ struct Expr {
         Cast,
         Index,
         VectorAppend,
-        VectorLength
+        VectorLength,
+        Member
     };
 
     Kind kind;
@@ -65,6 +66,7 @@ struct Expr {
     std::shared_ptr<VarSym> var;
     FunctionInfo *fn = nullptr;
     ExprPtr receiver; // method-call receiver (Call only)
+    int fieldOffset = 0; // Member only, filled in by sema
 
     explicit Expr(Kind k) : kind(k) {}
 };
@@ -112,6 +114,36 @@ struct FunctionInfo {
     bool isC = false;
     bool hasCBody = false;
     std::string cBody;
+    // Methods live in program.functions like every other function so codegen
+    // emits them normally, but sema resolves them through `owner`, never through
+    // the global function table.
+    std::string owner;
+    bool isMethod = false;
+    bool isPrivate = false;
+};
+
+struct FieldInfo {
+    std::string name;
+    TypePtr type;
+    int offset = 0; // byte offset inside the heap object
+    ExprPtr init;   // declared default, may be null
+    bool isPrivate = false;
+    int line = 0;
+    int col = 0;
+};
+
+struct StructInfo {
+    std::string name;
+    bool isClass = false;
+    // Imported from a library object. The layout was computed by the producer,
+    // so sema skips layout and re-export, and codegen only needs the fields and
+    // size to allocate defaults.
+    bool isImported = false;
+    std::vector<FieldInfo> fields;
+    std::vector<FunctionInfo *> methods; // owned by program.functions
+    int size = 0; // 8-byte aligned, filled in by sema layout
+    int line = 0;
+    int col = 0;
 };
 
 struct ImportDecl {
@@ -136,6 +168,7 @@ struct Program {
     std::vector<ImportDecl> imports;
     std::vector<CImportDecl> cImports;
     std::vector<CLibDecl> cLibs;
+    std::vector<std::shared_ptr<StructInfo>> structs;
     std::vector<std::shared_ptr<FunctionInfo>> functions;
 };
 

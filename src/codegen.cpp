@@ -23,7 +23,14 @@ std::string hexOf(unsigned long long value) {
 CodeGen::CodeGen(std::shared_ptr<Program> program, std::string filename,
                  bool exportFunctions)
     : program_(std::move(program)), file_(std::move(filename)),
-      exportFunctions_(exportFunctions) {}
+      exportFunctions_(exportFunctions) {
+    for (const auto &info : program_->structs) structs_[info->name] = info.get();
+}
+
+StructInfo *CodeGen::structInfo(const std::string &name) const {
+    auto it = structs_.find(name);
+    return it == structs_.end() ? nullptr : it->second;
+}
 
 int CodeGen::align16(int value) { return (value + 15) & ~15; }
 
@@ -242,6 +249,14 @@ void CodeGen::emitStmt(const StmtPtr &stmt) {
                   std::to_string(decl->declared->element->byteSize()));
                 emitRuntimeCall("paper_vec_create");
                 emitStore(decl->declared, decl->sym->slot);
+            } else if (decl->declared->kind == TypeKind::Struct && !decl->init) {
+                // Structs and classes are heap objects behind an 8-byte handle,
+                // like vectors: allocate, store the handle, then apply the
+                // declared field defaults.
+                o("mov edi, " + std::to_string(decl->declared->structSize));
+                emitRuntimeCall("paper_alloc");
+                emitStore(decl->declared, decl->sym->slot);
+                emitFieldDefaults(decl->declared, decl->sym->slot);
             } else if (decl->init) {
                 emitExpr(decl->init);
                 emitStore(decl->declared, decl->sym->slot);
@@ -379,6 +394,7 @@ void CodeGen::emitLoad(TypePtr type, int slot) {
         case TypeKind::Pointer:
         case TypeKind::File:
         case TypeKind::Vector:
+        case TypeKind::Struct:
             o("mov rax, qword ptr " + mem(slot));
             break;
         case TypeKind::Float32:
@@ -416,6 +432,7 @@ void CodeGen::emitStore(TypePtr type, int slot) {
         case TypeKind::Pointer:
         case TypeKind::File:
         case TypeKind::Vector:
+        case TypeKind::Struct:
             o("mov qword ptr " + mem(slot) + ", rax");
             break;
         case TypeKind::Float32:
@@ -453,6 +470,7 @@ void CodeGen::emitZero(TypePtr type, int slot) {
         case TypeKind::Pointer:
         case TypeKind::File:
         case TypeKind::Vector:
+        case TypeKind::Struct:
             o("mov qword ptr " + mem(slot) + ", 0");
             break;
         case TypeKind::Float32:
@@ -467,6 +485,34 @@ void CodeGen::emitZero(TypePtr type, int slot) {
             break;
         default:
             break;
+    }
+}
+
+void CodeGen::emitFieldDefaults(TypePtr type, int slot) {
+    StructInfo *info = structInfo(type->structName);
+    if (!info) return;
+    for (const auto &field : info->fields) {
+        const std::string offset = std::to_string(field.offset);
+        if (field.type->kind == TypeKind::Struct && !field.init) {
+            // Nested object: allocate it, park the handle in a scratch slot so
+            // the recursion has a base, and store it into the outer object.
+            int scratch = allocSlot(types::pointerTo(types::stringType()));
+            o("mov edi, " + std::to_string(field.type->structSize));
+            emitRuntimeCall("paper_alloc");
+            o("mov qword ptr " + mem(scratch) + ", rax");
+            o("mov rcx, qword ptr " + mem(slot));
+            o("mov qword ptr [rcx+" + offset + "], rax");
+            emitFieldDefaults(field.type, scratch);
+            continue;
+        }
+        if (!field.init) continue;
+        emitExpr(field.init);
+        o("mov rcx, qword ptr " + mem(slot));
+        if (field.offset != 0) o("add rcx, " + offset);
+        if (field.type->kind == TypeKind::Struct)
+            o("mov qword ptr [rcx], rax");
+        else
+            emitStoreThrough(field.type, "rcx");
     }
 }
 
@@ -665,6 +711,26 @@ void CodeGen::emitExpr(const ExprPtr &expr) {
                 emitIndexStore(expr->a, expr->b);
                 break;
             }
+            if (expr->a->kind == Expr::Kind::Member) {
+                // Value first, then the base address, so `m.x = m.y` reads the
+                // old value before the store.
+                emitExpr(expr->b);
+                pushValue(expr->b->type);
+                emitExpr(expr->a->a);
+                if (expr->a->fieldOffset != 0)
+                    o("add rax, " + std::to_string(expr->a->fieldOffset));
+                o("mov rcx, rax");
+                if (expr->b->type->kind == TypeKind::Dynamic) {
+                    popDynamic("rax", "rdx");
+                } else if (expr->b->type->kind == TypeKind::Float32 ||
+                           expr->b->type->kind == TypeKind::Float64) {
+                    popXmm("xmm0");
+                } else {
+                    popScalar("rax");
+                }
+                emitStoreThrough(expr->a->type, "rcx");
+                break;
+            }
             emitExpr(expr->b);
             emitStore(expr->a->type, expr->a->var->slot);
             break;
@@ -693,6 +759,13 @@ void CodeGen::emitExpr(const ExprPtr &expr) {
             emitExpr(expr->a);
             o("mov rdi, rax");
             emitRuntimeCall("paper_vec_length");
+            break;
+        }
+        case Expr::Kind::Member: {
+            emitExpr(expr->a);
+            if (expr->fieldOffset != 0)
+                o("add rax, " + std::to_string(expr->fieldOffset));
+            emitLoadThrough(expr->type, "rax");
             break;
         }
     }
@@ -1023,6 +1096,12 @@ void CodeGen::emitCast(TypePtr from, TypePtr to) {
     // String and pointer values share representation; conversions are no-ops.
     if ((from->kind == TypeKind::String || from->kind == TypeKind::Pointer) &&
         (to->kind == TypeKind::String || to->kind == TypeKind::Pointer))
+        return;
+
+    // A struct value is the address of its object, so passing it to a
+    // `Struct*` parameter (or reading one back) is already the right bits.
+    if ((from->kind == TypeKind::Struct && to->kind == TypeKind::Pointer) ||
+        (from->kind == TypeKind::Pointer && to->kind == TypeKind::Struct))
         return;
 
     o("ud2");

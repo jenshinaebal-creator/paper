@@ -1,0 +1,9 @@
+struct point {
+    int x;
+}
+
+function<int> main() {
+    point p;
+    p.z = 1;
+    return 0;
+};

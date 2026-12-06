@@ -1,0 +1,10 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>cmathlib<IMPORT>
+
+function<int> main() {
+    print(cmath_sqrt(2.0));
+    print(cmath_sqrt(144.0));
+    print(cmath_abs(-3.5));
+    print(cmath_twice(21));
+    return 0;
+};

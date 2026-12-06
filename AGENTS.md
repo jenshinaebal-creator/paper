@@ -30,11 +30,18 @@ Implemented in this repository:
 * Libraries: `paper compile file.paper --library` emits a relocatable `.o`
   with exported function symbols and embedded `.paper_exports` metadata;
   `<IMPORT>Name<IMPORT>` resolves `Name.o` and links it into the consumer.
+* Bundled libraries: `math/` holds the pure-Paper `math` library;
+  `PaperWindow/` holds the X11 window library; `./install.sh` installs
+  `/bin/paper` and compiles every bundled library into `/lib/paper`.
+* Structs and classes: `struct Name { ... }` / `class Name { ... }` with
+  `public`/`private` fields and methods, `this`, field defaults, `.` member
+  access and heap-handle semantics.
 * Inline assembly: `<IMPORT>assembly<IMPORT>` enables the
   `inline__asm__(raw text);` statement, emitted verbatim in the function body.
 * C interoperability: `<C_IMPORT>header<C_IMPORT>`, `<C_LIB>name<C_LIB>`,
   embedded `__C__function<T> f(...) { raw C }` and body-less C declarations;
-  a generated C bridge exposes Paper-ABI wrappers.
+  a generated C bridge exposes Paper-ABI wrappers. The bridge is merged into
+  library objects too, so a `.o` can call C and carry its own `-l` metadata.
 * End-to-end tests (`make test`), examples in `examples/`, docs in
   `README.md` and `docs.html`.
 * Target: Linux x86-64; `g++`/GNU-as required at compile time.
@@ -139,7 +146,81 @@ Vector<int> numbers;
 * `Vector<T>`: 8-byte handle to a heap vector; requires `Vector`. `T` may be any
   scalar type (integers, bool, char, floats, strings, `dynamic`, `file`,
   pointers, nested vectors). Element sizes are 1..16 bytes.
+* `Name` where `Name` is a declared `struct` or `class`: an 8-byte **handle** to
+  a heap object, exactly like `Vector` and `file`. `Name*` is the same address.
 * `void` is a function return type only.
+
+### Structs and classes
+
+```paper
+struct mouse {
+    int x;
+    int y;
+    dynamic label = "67";
+}
+
+class counter {
+private int64 hidden = 41;
+public int64 step = 1;
+
+private function<int64> raw() {
+    return hidden;
+}
+
+public function<int64> bump() {
+    hidden = hidden + 1;
+    return raw() + step;
+}
+}
+```
+
+* `struct Name { ... }` and `class Name { ... }` declare a named object type. The
+  optional `=` before `{` is accepted (`struct Mouse = {`). Members are separated
+  by newlines and/or `;`; a trailing `;` after `}` is optional.
+* Member forms: `TYPE name;`, `TYPE name = <constant>;`, and
+  `function<TYPE> name(params) { body }`.
+* Visibility: `public` / `private` prefixes a member and applies to the members
+  that follow. A `struct` defaults to public, a `class` to private. `public:`
+  and `private:` with a colon are also accepted.
+* Private members are reachable only from a method of the same type. `B.x` from
+  outside, or a call to a private method, is a compile error.
+* Layout: fields occupy 8-byte slots in declaration order; `dynamic` takes 16
+  bytes. Object size is the sum. `Type::structSize` holds it after sema layout.
+* A struct/class type is interned by name: every reference shares one `Type`
+  object, so the size computed during layout is visible everywhere.
+* Handle semantics: a value of a struct/class type **is** the address of its
+  object. Assignment, argument passing and returns copy the 8-byte handle, so
+  two names refer to one object — the same rule `Vector` and `file` already
+  follow. `Name` converts implicitly to a `Name*` parameter (the bits are
+  already the address).
+* Declaring a local without an initializer allocates `structSize` zeroed bytes
+  and then evaluates each field's declared default in declaration order. Nested
+  struct fields are allocated recursively.
+* Field access uses `.`; `value.field` and `handle.field` (where `handle` is
+  `Type*`) both load through the object address. `expr.field` is a valid
+  assignment target, including compound assignment (`m.x += 1`).
+* `this` is an ordinary hidden first parameter of type `Type*`. Callers pass the
+  receiver as argument 1, so register allocation, stack arguments and metadata
+  need no special cases. Inside a method, `this.field` and a bare `field` both
+  work, and a bare call to a sibling method means `this.method(...)`.
+* Methods are not in the global function table: two types may both define `draw`
+  or `hidden`. Their asm name is `paper_m_<Type>_<name>`.
+* Defaults are ordinary constant expressions checked once, before function
+  bodies, in a scope with no locals.
+* Export: a library emits struct/class layout and method metadata (below), and
+  a consumer installs it before checking its own bodies. Imported structs can be
+  declared, read, written, passed to `T*` and used to call methods. A library
+  struct that collides with a consumer declaration is an error. Field defaults
+  and private-method visibility are not exported: an imported declaration starts
+  zeroed and every imported method is callable.
+* Limits: no constructors with parameters, no inheritance, no static methods, no
+  generics over structs, no struct literals, and structs/classes cannot appear
+  in `dynamic`, `Vector<T>`, or C signatures. A struct/class may not contain
+  itself by value (cycle detection in `layoutStruct`).
+* Tests: `tests/cases/structs.paper`, `tests/cases/classes.paper`; errors cover
+  private field, private method, unknown field and unknown type.
+  `tests/libs/structlib.paper` + `tests/libs/struct_consumer.paper` cover the
+  exported layout/method path through a real `.o`.
 
 ### Literals
 
@@ -343,19 +424,38 @@ PAPER_LIBDIR=/tmp/libs ./paper compile code.paper --library
   directory, while an `-o` path with a directory component is an explicit
   override. `PAPER_LIBDIR` overrides the library directory for both output and
   search. The default directory may require write permission.
-* `paper compile --library` writes only the assembly, appends the metadata
-  section, and runs `<CXX> -c -o out.o library.s`. It does not compile or link
-  the runtime; runtime/other-library symbols stay undefined until the consumer
-  link.
+* `paper compile --library` writes the assembly, appends the metadata section,
+  and runs `<CXX> -c -o out.o library.s`. When the source has C functions it
+  also compiles the bridge and merges it with `ld -r`, producing one relocatable
+  object that contains the Paper functions and the C wrappers. It does not
+  compile or link the runtime; runtime/other-library symbols stay undefined
+  until the consumer link.
 * Metadata section `.paper_exports` is non-alloc PROGBITS. Text format:
   ```
   paperlib 1
   name <LibraryName>
   import <ImportedName>
   fn <name> <return-type> [<param-type>[,<param-type>...]]
+  struct <Name> <struct|class> <size> <field>:<type>:<offset>[:private][,<field>...]
+  method <Struct> <name> <return-type> [<p1>,<p2>,...]
+  clib <name>
   ```
   Type names are `types::nameOf` spellings (`int64`, `Vector<int64>`, `string*`,
-  `dynamic`, ...); `types::parseTypeName` parses them back.
+  `dynamic`, ...); `types::parseTypeName` parses them back. `struct` records
+  the final layout in `Program::structs` order, including each field's privacy;
+  `method` omits the hidden `this` parameter. `LibraryInfo` keeps struct field
+  types and method signatures as type-name strings, then resolves them in a
+  post-pass after the section is read, so a struct field may name another struct
+  in the same object regardless of order. Unknown keys, duplicate struct or
+  method names, bad sizes and out-of-bounds offsets are hard errors. Imported
+  structs are installed into `structs_` before `registerStructs` (marked
+  `StructInfo::isImported`, so layout/re-export are skipped) and are appended to
+  `Program::structs` for codegen; imported methods become `isBuiltin` entries in
+  `Program::functions` so their `FunctionInfo` outlives sema, are linked into the
+  owner's `StructInfo::methods`, and are never added to the global function
+  table or emitted. `clib` records a `<C_LIB>` the consumer must add to its link
+  line; unknown entry keys are a hard error, so older readers reject newer
+  objects.
 * `src/library.cpp` contains a bounds-checked ELF64 little-endian section
   reader (no external `nm`/`objcopy` dependency), metadata parser, and
   `LibraryResolver`. It searches `PAPER_LIBDIR` (default `/lib/paper`), the
@@ -373,10 +473,70 @@ PAPER_LIBDIR=/tmp/libs ./paper compile code.paper --library
 * `paper check file --library` and `paper asm file --library` also use library
   mode; asm includes the metadata section.
 * Tests: `tests/libs/` plus a special block in `tests/run.sh` covering direct
-  imports, metadata for strings/doubles/dynamic/Vector, transitive dependencies,
+  imports, metadata for strings/doubles/dynamic/Vector, struct layouts and
+  methods (`structlib.o` grep + `struct_consumer`), transitive dependencies,
   library check, `main` rejection and missing-library diagnostics. Tests set
   `PAPER_LIBDIR`/`PAPER_LIBPATH` to the temporary library directory so they do
   not write to `/lib/paper`.
+
+### Bundled math library (`math/math.paper`)
+
+* Pure Paper: no `<C_IMPORT>`, no `<C_LIB>`, no libm. This is deliberate — the
+  library exists to prove the language, so every function is written in it.
+* `./install.sh` compiles it with `--library` and installs `/lib/paper/math.o`;
+  the build-and-install block in `tests/run.sh` compiles it into the temporary
+  store and diffs `tests/libs/math_consumer.paper` against
+  `tests/libs/math_consumer.expect`.
+* Every name is `math_`-prefixed because Paper has no private visibility: all
+  non-`main` functions are exported, and a collision with a consumer function
+  is the hard `duplicate function` error.
+* Integer side: `math_abs`, `math_imin`, `math_imax`, `math_clamp`, `math_sign`,
+  `math_is_even`, `math_gcd`, `math_lcm`, `math_ipow`, `math_isqrt`, `math_log2`.
+* Double side: `math_fabs`, `math_fmin`, `math_fmax`, `math_sqrt`, `math_trunc`,
+  `math_floor`, `math_ceil`, `math_round`, `math_fmod`, `math_lerp`,
+  `math_deg2rad`, `math_rad2deg`, `math_hypot`.
+* Two documented limits, both forced by the language rather than chosen:
+  `math_sqrt` returns `0` for negative input because there is no NaN
+  (`0.0 / 0.0` traps), and `math_fmod` is accurate only while `x / y` fits in
+  `int64` because `%` is integer-only. `sin`/`cos`/`pow` are omitted rather than
+  approximated badly for the same reason: they need accurate range reduction and
+  `log`/`exp`.
+* `install.sh` derives the import name from the source basename, so a new
+  `libs/<name>.paper` installs as `<name>.o` with no script change.
+
+### Bundled PaperWindow library (`PaperWindow/PaperWindow.paper`)
+
+* X11 wrapper compiled by `./install.sh` into `/lib/paper/PaperWindow.o`; the
+  install script already scans the `PaperWindow/` directory.
+* Declares Xlib with `<C_IMPORT>X11/Xlib.h<C_IMPORT>` and links
+  `<C_LIB>-l:libX11.so.6<C_LIB>`. The raw `-l:` flag is deliberate: systems can
+  ship `libX11.so.6` without the `libX11.so` developer symlink, and `<C_LIB>`
+  values starting with `-` pass through verbatim into the consumer link line.
+* XIDs are `unsigned long` (int64 in Paper); `Display*` is an opaque `void*`.
+  `__C__function<T>` declarations cover `XOpenDisplay`, `XDefaultScreen`,
+  `XRootWindow`, `XCreateSimpleWindow`, `XSelectInput`, `XMapWindow`,
+  `XStoreName`, `XFlush`, `XPending`, `XNextEvent`, `XDestroyWindow`,
+  `XCloseDisplay`.
+* Paper has no `&`, so out-parameters live in embedded C bodies:
+  `paper_query_pointer` runs `XQueryPointer` and returns
+  `((long long)win_x << 32) | (unsigned int)win_y`; `paper_event_type` reads
+  `((XEvent*)buffer)->type`. `XEvent` is 192 bytes on x86-64, so `Poll` allocates
+  a 192-byte buffer with `alloc(192)`.
+* Exports `struct Mouse { int x; int y; }` and `class PaperWindow` with
+  `init(int w, int h, string title)`, `GetMouseWithinWindow(Mouse*)`,
+  `Poll()` and `Close()`. Methods need bodies; all state lives in instance
+  fields because there are no globals.
+* `init` selects `StructureNotifyMask (1 << 17) | ButtonPressMask (1 << 2)`
+  (mask `131076`), maps and flushes; false when `XOpenDisplay("")` returns null.
+  `Poll` drains `XPending` without blocking and returns false on `DestroyNotify`
+  (type 17). `Close` is idempotent.
+* Field defaults are `void*: 0`, `0`, `0`, `false`; because defaults are not
+  exported, a consumer's `PaperWindow` declaration starts zeroed, which matches
+  the closed state exactly.
+* `examples/paperwindow.paper` imports MainLib, Vector and PaperWindow, caps the
+  polling loop from `argv[1]` (via an `atoll` C declaration), prints mouse x/y,
+  and returns 1 with a message when no display is available so it never hangs
+  headless.
 
 ### Inline assembly
 
@@ -431,10 +591,11 @@ __C__function<double> sqrt(double: value);
   external C symbols; bodies are compiled into the bridge.
 * Sema validates C-compatible signature types (void/bool/char/int types,
   float/double, string, opaque pointers), rejects `dynamic`/`file`/`Vector`/
-  wide strings, duplicate parameters, C `main`, and any C use in library mode.
+  wide strings, duplicate parameters and C `main`.
   C functions are registered in the normal function table and are callable with
-  Paper type checking. Their `asmName` is `paper_cwrap_<name>`; they are not
-  resolved as Paper bodies.
+  Paper type checking. Their `asmName` is `paper_cwrap_<prefix>_<name>`, where
+  the prefix is the library name in library mode and empty for executables; they
+  are not resolved as Paper bodies.
 * Codegen skips C function definitions. Call sites use the normal Paper ABI
   (including float/double bits and stack arguments) and call the generated
   wrapper.
@@ -442,8 +603,8 @@ __C__function<double> sqrt(double: value);
   * standard includes plus user `<C_IMPORT>` headers,
   * float/double bit-conversion helpers,
   * static prototypes plus raw bodies for embedded functions,
-  * one `long long paper_cwrap_<name>(long long ...)` per C function (or
-    `void` return) converting Paper ABI words to the declared C types and
+  * one `long long paper_cwrap_<prefix>_<name>(long long ...)` per C function
+    (or `void` return) converting Paper ABI words to the declared C types and
     converting the C result back to Paper ABI bits.
   * External declarations call the existing C symbol; embedded bodies call the
     static C function. Pointers map to `void*`, strings to `char*`.
@@ -452,13 +613,22 @@ __C__function<double> sqrt(double: value);
   the bridge object. `<C_LIB>name<C_LIB>` becomes `-lname` (values starting `-`
   pass through); `--c-link` adds raw link flags. C signatures are still checked
   by `paper check`, but the bridge is only compiled by build/run.
-* C interoperability is executable-only for now: library mode rejects C imports,
-  libs and functions with a clear error. C functions are not exported in library
-  metadata.
+* C interoperability works in library mode. `paper compile --library` compiles
+  the bridge, then merges it into the library object with `ld -r`, so the single
+  `.o` contains the Paper functions, the wrappers and the embedded C bodies.
+  Wrapper symbols are prefixed with the library name
+  (`paper_cwrap_<Library>_<name>`) so two libraries can wrap the same C symbol.
+  `<C_LIB>` names are recorded in the metadata as `clib <name>` lines and the
+  consumer adds them to its link line, so the importer never needs the header.
+  `--c-include` and `--c-flag` apply to `paper compile --library` too.
+* C functions are still not exported to consumers: a library may call its own C
+  functions, and exposes them through ordinary Paper wrapper functions.
 * Tests: `tests/cases/c_ffi.paper` covers embedded functions, external `puts`/
   `sqrt`/`malloc` declarations, float/double/string/pointer conversion, C_LIB,
-  and brace/comment scanning; error tests cover unsupported C types, C main and
-  C library mode.
+  and brace/comment scanning; `tests/libs/cmathlib.paper` plus
+  `tests/libs/cmath_consumer.paper` cover a C-backed library (bridge merge,
+  `clib m` metadata, prefixed wrapper symbols, consumer linking); error tests
+  cover unsupported C types and C main.
 
 ## Compiler / repo map
 
@@ -487,6 +657,15 @@ __C__function<double> sqrt(double: value);
   `--c-flag`/`--c-link`, toolchain.
 * `examples/`, `tests/` (cases + error cases; expected stdout/stderr/exit).
   `examples/README.md` indexes the examples and argv usage.
+* `math/math.paper`: the bundled pure-Paper math library; `install.sh` compiles
+  it to `/lib/paper/math.o`.
+* `PaperWindow/PaperWindow.paper`: the bundled X11 window library; `install.sh`
+  compiles it to `/lib/paper/PaperWindow.o`, and `examples/paperwindow.paper`
+  demonstrates exported struct/method use without hanging headless.
+* `install.sh`: builds the compiler, installs `/bin/paper`, and compiles every
+  `math/*.paper`, `libs/*.paper` and `PaperWindow/*.paper` into the library
+  store. `PAPER_BINDIR` and `PAPER_LIBDIR` override the destinations; each step
+  retries through `sudo` only when the direct write is refused.
 * `docs.html`: complete self-contained language reference (topics, subtopics,
   grammar, quick reference). Keep it in sync with this file and `README.md`.
 * Build: `make`; test: `make test`; compiler flags: `-std=c++17 -O2 -Wall
@@ -501,9 +680,13 @@ library search/link behavior in sync, and keep failure paths fail-closed
 ## Known limitations
 
 * Linux x86-64 only; `getch` uses `termios`.
-* No structs, maps, classes, closures, exceptions, global variables, or GC.
-  `Vector<T>` is the only generic type. Cross-unit sharing is through compiled
-  `.o` libraries, not source modules.
+* No maps, closures, exceptions, global variables, or GC. No inheritance,
+  constructors with parameters, static methods, struct literals or generics
+  beyond `Vector<T>`. Struct/class values are heap handles, so assignment shares
+  storage. Struct layouts and method signatures are exported to libraries, but
+  field default expressions and private-method visibility are not; imported
+  fields start zeroed and imported methods are callable. Cross-unit sharing is
+  through compiled `.o` libraries, not source modules.
 * Libraries export every non-`main` function; there is no private visibility,
   namespacing, symbol versioning or cyclic-dependency support. Metadata is
   `paperlib 1`; objects must be rebuilt when the format changes.
@@ -511,10 +694,12 @@ library search/link behavior in sync, and keep failure paths fail-closed
   be a valid Paper identifier and match the `<IMPORT>` name. Objects are searched
   in `PAPER_LIBDIR` (default `/lib/paper`), the importing directory, cwd and
   `PAPER_LIBPATH`. `/lib/paper` may require elevated write permission.
-* C interoperability is executable-only: C imports/libs/functions are rejected
-  in `paper compile --library`. C declarations need a header prototype; C
-  functions are not exported to Paper libraries, and `dynamic`/`file`/`Vector`/
-  wide strings cannot cross the C boundary. `T*` maps to `void*`.
+* C interoperability works in both executables and libraries. C declarations
+  need a header prototype; `dynamic`/`file`/`Vector`/wide strings cannot cross
+  the C boundary and `T*` maps to `void*`. C functions are not exported to
+  consumers, and function-pointer parameters/returns are not supported, so
+  callback-driven APIs (for example Wayland's `wl_registry`) cannot be wrapped
+  directly.
 * Linux ELF64 relocatable objects only; the compiler's embedded metadata reader
   does not use `nm`/`objcopy`.
 * Inline assembly is raw text with no operand constraints, clobber tracking or

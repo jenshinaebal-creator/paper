@@ -1,0 +1,40 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Vector<IMPORT>
+<IMPORT>PaperWindow<IMPORT>
+<C_IMPORT>stdlib.h<C_IMPORT>
+
+// argv arrives as strings; atoll is the smallest bridge to the iteration cap.
+__C__function<int64> atoll(string: text);
+
+function<int> main(int: argc, Vector<string>: argv) {
+    PaperWindow window;
+    if (!window.init(800, 600, "PaperWindow")) {
+        print("PaperWindow: no display available");
+        return 1;
+    }
+
+    // A hard cap keeps the example usable on a headless box and in CI: with no
+    // X server there is nothing to pump, and this never blocks on an event.
+    int64 cap = 5;
+    if (argc > 1) {
+        cap = atoll(argv[1]);
+        if (cap <= 0) {
+            cap = 5;
+        }
+    }
+
+    Mouse mouse;
+    int64 iterations = 0;
+    while (window.Poll()) {
+        window.GetMouseWithinWindow(mouse);
+        print(mouse.x);
+        print(mouse.y);
+        iterations = iterations + 1;
+        if (iterations >= cap) {
+            break;
+        }
+    }
+
+    window.Close();
+    return 0;
+}

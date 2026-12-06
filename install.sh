@@ -1,2 +1,79 @@
+#!/bin/sh
+# Build and install the Paper compiler and its bundled libraries.
+#
+#   ./install.sh                 install to /bin and /lib/paper
+#   PAPER_BINDIR=... ./install.sh
+#   PAPER_LIBDIR=... ./install.sh
+#
+# Every library source in math/ and libs/ is compiled with --library and copied
+# into the library store. The file basename without .paper is the import name,
+# which is why math/math.paper installs as /lib/paper/math.o and is imported
+# with <IMPORT>math<IMPORT>.
+set -eu
+
+root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+bindir=${PAPER_BINDIR:-/bin}
+libdir=${PAPER_LIBDIR:-/lib/paper}
+
+# Install steps touch /bin and /lib/paper, which are usually root-owned. Try the
+# plain command first so an overridden writable directory never asks for a
+# password, then retry through sudo only if the direct attempt was refused.
+as_root() {
+    if "$@" 2>/dev/null; then
+        return 0
+    fi
+    if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1; then
+        printf '    retrying with sudo\n' >&2
+        sudo "$@"
+        return $?
+    fi
+    "$@"
+}
+
+cd "$root"
+
+printf '==> building the compiler\n'
 make
-mv ./paper /bin
+
+printf '==> installing paper to %s\n' "$bindir"
+as_root install -d "$bindir"
+as_root install -m 755 ./paper "$bindir/paper"
+
+printf '==> creating the library store %s\n' "$libdir"
+as_root install -d "$libdir"
+
+# Collect library sources from the bundled directories.
+sources=""
+for dir in math libs PaperWindow; do
+    [ -d "$root/$dir" ] || continue
+    for src in "$root/$dir"/*.paper; do
+        [ -e "$src" ] || continue
+        sources="$sources $src"
+    done
+done
+
+if [ -z "$sources" ]; then
+    printf '==> no library sources found, skipping\n'
+else
+    # Compile into a private directory first: an -o path with a directory
+    # component is an explicit override, so this never writes into a
+    # root-owned store as the unprivileged user.
+    staging=$(mktemp -d)
+    trap 'rm -rf "$staging"' EXIT INT TERM
+
+    printf '==> building libraries\n'
+    for src in $sources; do
+        name=$(basename "$src" .paper)
+        "$bindir/paper" compile "$src" --library -o "$staging/$name.o"
+        as_root install -m 644 "$staging/$name.o" "$libdir/$name.o"
+        printf '    %s -> %s/%s.o\n' "${src#"$root"/}" "$libdir" "$name"
+    done
+
+    rm -rf "$staging"
+    trap - EXIT INT TERM
+fi
+
+printf '==> installed\n'
+printf '    paper: %s/paper\n' "$bindir"
+printf '    store: %s\n' "$libdir"
+ls -1 "$libdir" | sed 's/^/      /'

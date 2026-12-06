@@ -1,0 +1,45 @@
+<IMPORT>MainLib<IMPORT>
+
+struct mouse {
+    int x;
+    int y;
+    dynamic label = "67";
+}
+
+class counter {
+private int64 hidden = 41;
+public int64 step = 1;
+
+private function<int64> raw() {
+    return hidden;
+}
+
+public function<int64> bump() {
+    hidden = hidden + 1;
+    return raw() + step;
+}
+}
+
+// A struct value is a handle, so passing it to a `T*` parameter shares the
+// object: writes are visible to the caller.
+function<void> move_to(mouse*: target, int: x, int: y) {
+    target.x = x;
+    target.y = y;
+}
+
+function<int> main() {
+    mouse m;
+    m.x = 3;
+    m.y = 4;
+    print(m.x + m.y);
+    print(m.label);
+
+    move_to(m, 10, 20);
+    print(m.x + m.y);
+
+    counter c;
+    print(c.bump());
+    print(c.bump());
+    print(c.step);
+    return 0;
+};

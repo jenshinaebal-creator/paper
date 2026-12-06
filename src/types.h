@@ -21,13 +21,17 @@ enum class TypeKind {
     Dynamic,
     Pointer,
     File,
-    Vector
+    Vector,
+    Struct
 };
 
 struct Type {
     TypeKind kind;
     std::shared_ptr<Type> pointee; // only for Pointer
     std::shared_ptr<Type> element; // only for Vector
+    std::string structName;        // only for Struct
+    int structSize = 0;            // only for Struct, filled in by sema
+    bool isClass = false;          // Struct only: declared with `class`
 
     bool isInteger() const {
         return kind == TypeKind::Bool || kind == TypeKind::Char ||
@@ -42,6 +46,7 @@ struct Type {
         return kind == TypeKind::String || kind == TypeKind::WString ||
                kind == TypeKind::Utf16;
     }
+    bool isObject() const { return kind == TypeKind::Struct; }
     int byteSize() const {
         switch (kind) {
             case TypeKind::Bool: return 1;
@@ -59,6 +64,10 @@ struct Type {
             case TypeKind::Dynamic: return 16;
             case TypeKind::File: return 8;
             case TypeKind::Vector: return 8;
+            // A struct or class value is a handle to heap storage, exactly like
+            // Vector and file. That keeps the ABI, word counts and dynamic
+            // packing rules unchanged; the object layout lives behind a pointer.
+            case TypeKind::Struct: return 8;
             case TypeKind::Void: return 0;
         }
         return 0;
@@ -85,6 +94,9 @@ TypePtr dynamicType();
 TypePtr fileType();
 TypePtr pointerTo(TypePtr pointee);
 TypePtr vectorOf(TypePtr element);
+// Struct types are interned by name: every reference to `Mouse` shares one
+// Type object, so the size computed during layout is visible everywhere.
+TypePtr structType(const std::string &name);
 bool sameType(const TypePtr &a, const TypePtr &b);
 TypePtr parseTypeName(const std::string &name);
 std::string nameOf(const TypePtr &t);

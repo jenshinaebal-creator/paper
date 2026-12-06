@@ -14,7 +14,8 @@ namespace paper {
 class Sema {
 public:
     Sema(std::shared_ptr<Program> program, std::string filename,
-         LibraryMap libraries = {}, bool libraryMode = false);
+         LibraryMap libraries = {}, bool libraryMode = false,
+         std::string cPrefix = "");
 
     void run();
 
@@ -23,9 +24,14 @@ private:
     std::string file_;
     LibraryMap libraries_;
     bool libraryMode_ = false;
+    // Prefix for generated C wrapper symbols; set to the library name in
+    // library mode so two libraries cannot define the same wrapper.
+    std::string cPrefix_;
 
     std::vector<std::unordered_map<std::string, std::shared_ptr<VarSym>>> scopes_;
     std::unordered_map<std::string, FunctionInfo *> functions_;
+    std::unordered_map<std::string, std::shared_ptr<StructInfo>> structs_;
+    std::unordered_map<std::string, int> layoutState_; // 1 in progress, 2 done
     FunctionInfo *current_ = nullptr;
     int loopDepth_ = 0;
     bool hasMainLib_ = false;
@@ -47,6 +53,11 @@ private:
     void installRnd();
     void installLibrary(const LibraryInfo &library, int line, int col);
     void validateTypeUse(const TypePtr &type, int line, int col);
+    void registerStructs();
+    void resolveFieldDefaults();
+    void layoutStruct(const std::shared_ptr<StructInfo> &info, int line, int col);
+    StructInfo *findStruct(const std::string &name) const;
+    bool insideOwner(const std::string &owner) const;
     void registerFunctions();
     void checkEntryPoint();
     void resolveFunction(FunctionInfo *fn);
@@ -56,6 +67,8 @@ private:
     void resolveBinary(ExprPtr &expr);
     void resolveCall(ExprPtr &expr);
     void resolveMethodCall(ExprPtr &expr);
+    void resolveMember(ExprPtr &expr);
+    void resolveObjectMethod(ExprPtr &expr);
 
     ExprPtr coerce(ExprPtr expr, TypePtr target, bool explicitOnly,
                    const std::string &context);

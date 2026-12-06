@@ -1,0 +1,48 @@
+<IMPORT>MainLib<IMPORT>
+
+class counter {
+private int64 hidden = 41;
+public int64 step = 1;
+
+private function<int64> raw() {
+    return hidden;
+}
+
+public function<int64> bump() {
+    hidden = hidden + 1;
+    return raw() + step;
+}
+
+public function<int64> via_this() {
+    return this.step;
+}
+
+public function<void> set(int64: value) {
+    hidden = value;
+}
+}
+
+class other {
+public int64 hidden = 1000;
+
+public function<int64> read() {
+    return hidden;
+}
+}
+
+function<int> main() {
+    counter c;
+    print(c.step);
+    print(c.bump());
+    print(c.bump());
+    print(c.via_this());
+    c.set(7);
+    print(c.bump());
+    print(c.step);
+
+    // Two classes may use the same field and method names.
+    other o;
+    print(o.read());
+    print(o.hidden);
+    return 0;
+};

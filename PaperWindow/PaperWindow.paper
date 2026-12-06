@@ -1,0 +1,113 @@
+<C_IMPORT>X11/Xlib.h<C_IMPORT>
+<C_LIB>-l:libX11.so.6<C_LIB>
+<IMPORT>MainLib<IMPORT>
+
+// Xlib entry points. XIDs are `unsigned long` on Linux x86-64, which is the
+// same 64-bit word Paper passes for int64. Display/Window pointers cross the
+// bridge as opaque pointers; out-parameters do not, because Paper has no `&`.
+__C__function<void*> XOpenDisplay(string: name);
+__C__function<int64> XDefaultScreen(void*: display);
+__C__function<int64> XRootWindow(void*: display, int64: screen);
+__C__function<int64> XCreateSimpleWindow(void*: display, int64: parent, int64: x,
+                                         int64: y, int64: width, int64: height,
+                                         int64: border_width,
+                                         int64: border_color, int64: background);
+__C__function<int64> XSelectInput(void*: display, int64: window, int64: mask);
+__C__function<int64> XMapWindow(void*: display, int64: window);
+__C__function<int64> XStoreName(void*: display, int64: window, string: name);
+__C__function<int64> XFlush(void*: display);
+__C__function<int64> XPending(void*: display);
+__C__function<int64> XNextEvent(void*: display, void*: event_buffer);
+__C__function<int64> XDestroyWindow(void*: display, int64: window);
+__C__function<int64> XCloseDisplay(void*: display);
+
+// XQueryPointer reports through nine out-parameters. Rather than trying to
+// model them, the C body packs the in-window coordinates into one 64-bit word:
+// high 32 bits = x, low 32 bits = y.
+__C__function<int64> paper_query_pointer(void*: display, int64: window) {
+    Window root_return, child_return;
+    int root_x, root_y, win_x, win_y;
+    unsigned int mask_return;
+    if (!XQueryPointer((Display*)display, (Window)window,
+                       &root_return, &child_return,
+                       &root_x, &root_y, &win_x, &win_y, &mask_return)) {
+        return 0;
+    }
+    return ((long long)win_x << 32) | (unsigned int)win_y;
+}
+
+// XEvent is a union of 24 longs on x86-64 (192 bytes); its first member is the
+// event type, which is all Poll needs.
+__C__function<int64> paper_event_type(void*: buffer) {
+    return ((XEvent*)buffer)->type;
+}
+
+struct Mouse {
+    int x;
+    int y;
+}
+
+class PaperWindow {
+private void* display = void*: 0;
+private int64 window = 0;
+private int64 screen = 0;
+private bool open = false;
+
+public function<bool> init(int: width, int: height, string: title) {
+    display = XOpenDisplay("");
+    if (display == void*: 0) {
+        return false;
+    }
+    screen = XDefaultScreen(display);
+    window = XCreateSimpleWindow(display, XRootWindow(display, screen),
+                                 0, 0, width, height,
+                                 0, 0, 0);
+    // StructureNotifyMask (1 << 17) is what delivers DestroyNotify;
+    // ButtonPressMask (1 << 2) makes clicks arrive instead of being dropped.
+    XSelectInput(display, window, 131076);
+    XStoreName(display, window, title);
+    XMapWindow(display, window);
+    XFlush(display);
+    open = true;
+    return true;
+}
+
+public function<void> GetMouseWithinWindow(Mouse*: mouse_buffer) {
+    if (display == void*: 0) {
+        return;
+    }
+    int64 packed = paper_query_pointer(display, window);
+    mouse_buffer.x = int32: (packed >> 32);
+    mouse_buffer.y = int32: (packed & 0xffffffff);
+}
+
+// Pumps everything currently queued. Returns false once the window is gone, so
+// the caller's loop ends on a close instead of spinning on a dead display.
+public function<bool> Poll() {
+    if (display == void*: 0) {
+        return false;
+    }
+    while (XPending(display) > 0) {
+        string event_buffer = alloc(192);
+        XNextEvent(display, event_buffer);
+        if (paper_event_type(event_buffer) == 17) { // DestroyNotify
+            open = false;
+            return false;
+        }
+    }
+    return open;
+}
+
+public function<void> Close() {
+    if (display == void*: 0) {
+        return;
+    }
+    if (window != 0) {
+        XDestroyWindow(display, window);
+        window = 0;
+    }
+    XCloseDisplay(display);
+    display = void*: 0;
+    open = false;
+}
+}

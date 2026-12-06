@@ -24,7 +24,7 @@ namespace {
 
 using namespace paper;
 
-const char *kVersion = "0.7.0";
+const char *kVersion = "0.11.0";
 
 void usage() {
     std::cout
@@ -33,7 +33,7 @@ void usage() {
         << "usage:\n"
         << "  paper build <file.paper> [-o <output>] [--keep] [--c-include <dir>] [--c-flag <flag>] [--c-link <flag>]\n"
         << "  paper run <file.paper> [--c-include <dir>] [--c-flag <flag>] [--c-link <flag>] [-- <program args>]\n"
-        << "  paper compile <file.paper> --library [-o <output.o>] [--keep]\n"
+        << "  paper compile <file.paper> --library [-o <output.o>] [--keep] [--c-include <dir>] [--c-flag <flag>]\n"
         << "  paper asm <file.paper> [--library]\n"
         << "  paper check <file.paper> [--library]\n"
         << "  paper --version\n"
@@ -146,7 +146,8 @@ std::vector<std::string> librarySearchDirs(const std::string &sourcePath) {
     return unique;
 }
 
-FrontendResult frontend(const std::string &path, bool libraryMode = false) {
+FrontendResult frontend(const std::string &path, bool libraryMode = false,
+                        const std::string &cPrefix = "") {
     std::string source = readFile(path);
     Lexer lexer(source, path);
     auto tokens = lexer.tokenize();
@@ -159,7 +160,7 @@ FrontendResult frontend(const std::string &path, bool libraryMode = false) {
             resolver.resolve(import.name, import.line, import.col);
     }
 
-    Sema sema(program, path, resolver.libraries(), libraryMode);
+    Sema sema(program, path, resolver.libraries(), libraryMode, cPrefix);
     sema.run();
 
     FrontendResult result;
@@ -180,6 +181,7 @@ int compileToExecutable(const std::shared_ptr<Program> &program,
                         const std::string &exePath,
                         const std::string &directory,
                         const std::vector<std::string> &linkObjects,
+                        const LibraryMap &libraries,
                         const CLinkOptions &cOptions) {
     std::string assembly = CodeGen(program, sourcePath).generate();
     std::string assemblyPath = directory + "/program.s";
@@ -198,7 +200,7 @@ int compileToExecutable(const std::shared_ptr<Program> &program,
     if (programNeedsCBridge(*program)) {
         std::string bridgeSourcePath = directory + "/paper_c_bridge.c";
         bridgeObject = directory + "/paper_c_bridge.o";
-        if (!writeFile(bridgeSourcePath, buildCBridge(*program), error)) {
+        if (!writeFile(bridgeSourcePath, buildCBridge(*program, ""), error)) {
             std::cerr << "paper: " << error << "\n";
             return 1;
         }
@@ -233,6 +235,13 @@ int compileToExecutable(const std::shared_ptr<Program> &program,
     for (const CLibDecl &lib : program->cLibs)
         addLinkFlag(!lib.name.empty() && lib.name[0] == '-' ? lib.name
                                                            : "-l" + lib.name);
+    // Imported libraries carry their own <C_LIB> names in .paper_exports; their
+    // bridge objects are already merged into the .o, so only the link flags are
+    // missing here.
+    for (const auto &entry : libraries) {
+        for (const std::string &name : entry.second.cLibs)
+            addLinkFlag(!name.empty() && name[0] == '-' ? name : "-l" + name);
+    }
     for (const std::string &flag : cOptions.linkFlags) addLinkFlag(flag);
     for (const std::string &flag : cLinkFlags)
         command += " " + shellQuote(flag);
@@ -252,7 +261,8 @@ int commandBuild(const std::string &input, const std::string &output,
     std::string directory = makeTempDir();
     std::string exePath = output.empty() ? defaultOutput(input) : output;
     int status = compileToExecutable(result.program, input, exePath, directory,
-                                     result.linkObjects, cOptions);
+                                     result.linkObjects, result.libraries,
+                                     cOptions);
     if (status != 0) {
         if (!keep) removeDir(directory);
         return status;
@@ -269,7 +279,8 @@ int commandRun(const std::string &input,
     std::string directory = makeTempDir();
     std::string exePath = directory + "/program";
     int status = compileToExecutable(result.program, input, exePath, directory,
-                                     result.linkObjects, cOptions);
+                                     result.linkObjects, result.libraries,
+                                     cOptions);
     if (status != 0) {
         removeDir(directory);
         return status;
@@ -380,6 +391,45 @@ std::string libraryMetadata(const Program &program,
         }
         out << "\n";
     }
+
+    // Struct and class layouts. Imported structs are not re-exported: their
+    // metadata came from the dependency and was already validated on import.
+    for (const auto &info : program.structs) {
+        if (info->isImported) continue;
+        out << "struct " << info->name << " " << (info->isClass ? "class" : "struct")
+            << " " << info->size;
+        for (std::size_t i = 0; i < info->fields.size(); ++i) {
+            const FieldInfo &field = info->fields[i];
+            out << (i == 0 ? " " : ",");
+            out << field.name << ":" << types::nameOf(field.type) << ":"
+                << field.offset;
+            if (field.isPrivate) out << ":private";
+        }
+        out << "\n";
+    }
+
+    // Methods are not global functions: the consumer finds them through the
+    // struct, so they get their own metadata key and asm name. params[0] is the
+    // hidden `this` parameter and is never part of the metadata.
+    for (const auto &fn : program.functions) {
+        if (!fn->isMethod || fn->isBuiltin || fn->isC) continue;
+        out << "method " << fn->owner << " " << fn->name << " "
+            << types::nameOf(fn->ret);
+        bool first = true;
+        for (std::size_t i = 1; i < fn->params.size(); ++i) {
+            out << (first ? " " : ",");
+            first = false;
+            out << types::nameOf(fn->params[i].type);
+        }
+        out << "\n";
+    }
+
+    // C libraries this object needs at link time. The bridge object is merged
+    // into the .o, so the consumer only has to add these flags.
+    std::set<std::string> clibs;
+    for (const CLibDecl &lib : program.cLibs) {
+        if (clibs.insert(lib.name).second) out << "clib " << lib.name << "\n";
+    }
     return out.str();
 }
 
@@ -435,10 +485,8 @@ void ensureParentDirectory(const std::string &path) {
             "use -o <path>)");
 }
 
-int commandCompileLibrary(const std::string &input,
-                          const std::string &output, bool keep) {
-    FrontendResult result = frontend(input, true);
-
+int commandCompileLibrary(const std::string &input, const std::string &output,
+                          bool keep, const CLinkOptions &cOptions) {
     std::string outputPath = resolveLibraryOutput(input, output);
     std::string libraryName = libraryNameFromOutput(outputPath);
     if (!isLibraryName(libraryName))
@@ -450,6 +498,10 @@ int commandCompileLibrary(const std::string &input,
             "library name '" + libraryName +
             "' is reserved for a built-in library");
     ensureParentDirectory(outputPath);
+
+    // The library name doubles as the C wrapper prefix, so two libraries may
+    // both wrap the same C symbol without colliding in the final link.
+    FrontendResult result = frontend(input, true, libraryName);
 
     std::string directory = makeTempDir();
     std::string assembly = CodeGen(result.program, input, true).generate();
@@ -464,8 +516,10 @@ int commandCompileLibrary(const std::string &input,
 
     const char *configured = std::getenv("PAPER_CXX");
     std::string compiler = (configured && *configured) ? configured : "g++";
+
+    std::string objectPath = directory + "/library.o";
     std::string command = shellQuote(compiler) + " -c -o " +
-                          shellQuote(outputPath) + " " + shellQuote(assemblyPath);
+                          shellQuote(objectPath) + " " + shellQuote(assemblyPath);
     int status = std::system(command.c_str());
     if (status != 0) {
         std::cerr << "paper: toolchain failed\n"
@@ -473,6 +527,59 @@ int commandCompileLibrary(const std::string &input,
         if (!keep) removeDir(directory);
         return 1;
     }
+
+    // C functions in a library are compiled here and merged into the library
+    // object, so the consumer needs neither the headers nor the bridge: only the
+    // <C_LIB> names recorded in the metadata.
+    if (programNeedsCBridge(*result.program)) {
+        std::string bridgeSourcePath = directory + "/paper_c_bridge.c";
+        std::string bridgeObject = directory + "/paper_c_bridge.o";
+        if (!writeFile(bridgeSourcePath,
+                       buildCBridge(*result.program, libraryName), error)) {
+            std::cerr << "paper: " << error << "\n";
+            removeDir(directory);
+            return 1;
+        }
+        std::string bridgeCommand =
+            shellQuote(compiler) + " -x c -std=gnu11 -O2 -c -o " +
+            shellQuote(bridgeObject) + " " + shellQuote(bridgeSourcePath);
+        for (const std::string &dir : cOptions.includeDirs)
+            bridgeCommand += " -I" + shellQuote(dir);
+        for (const std::string &flag : cOptions.compileFlags)
+            bridgeCommand += " " + shellQuote(flag);
+        int bridgeStatus = std::system(bridgeCommand.c_str());
+        if (bridgeStatus != 0) {
+            std::cerr << "paper: C bridge failed\n"
+                      << "  " << bridgeCommand << "\n";
+            if (!keep) removeDir(directory);
+            return 1;
+        }
+
+        std::string merged = directory + "/merged.o";
+        std::string mergeCommand =
+            "ld -r -o " + shellQuote(merged) + " " + shellQuote(objectPath) +
+            " " + shellQuote(bridgeObject);
+        int mergeStatus = std::system(mergeCommand.c_str());
+        if (mergeStatus != 0) {
+            std::cerr << "paper: merging the C bridge into the library failed\n"
+                      << "  " << mergeCommand << "\n";
+            if (!keep) removeDir(directory);
+            return 1;
+        }
+        objectPath = merged;
+    }
+
+    std::error_code copyError;
+    std::filesystem::copy_file(objectPath, outputPath,
+                               std::filesystem::copy_options::overwrite_existing,
+                               copyError);
+    if (copyError) {
+        std::cerr << "paper: cannot write '" << outputPath
+                  << "': " << copyError.message() << "\n";
+        if (!keep) removeDir(directory);
+        return 1;
+    }
+
     if (keep) std::cerr << "paper: kept library assembly in " << directory << "\n";
     else removeDir(directory);
     return 0;
@@ -594,7 +701,7 @@ int main(int argc, char **argv) {
                 std::cerr << "paper: unexpected argument '" << extra.front() << "'\n";
                 return 1;
             }
-            return commandCompileLibrary(input, output, keep);
+            return commandCompileLibrary(input, output, keep, cOptions);
         }
         if (library && command != "asm" && command != "check") {
             std::cerr << "paper: --library is only valid with 'paper compile', "

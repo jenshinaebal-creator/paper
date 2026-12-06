@@ -199,6 +199,9 @@ LibraryInfo readLibraryObject(const std::string &path,
     bool sawName = false;
     std::set<std::string> importSet;
     std::set<std::string> functionSet;
+    std::set<std::string> clibSet;
+    std::set<std::string> structSet;
+    std::set<std::string> methodSet;
     std::istringstream lines(text);
     std::string raw;
     int metadataLine = 0;
@@ -245,6 +248,18 @@ LibraryInfo readLibraryObject(const std::string &path,
                 malformed("invalid import");
             if (!isIdentifier(name)) malformed("invalid import name");
             if (importSet.insert(name).second) info.imports.push_back(name);
+        } else if (key == "clib") {
+            std::istringstream value(rest);
+            std::string name;
+            std::string extra;
+            if (!(value >> name) || (value >> extra))
+                malformed("invalid clib entry");
+            if (name.empty()) malformed("invalid clib entry");
+            for (char c : name) {
+                if (std::isspace(static_cast<unsigned char>(c)))
+                    malformed("invalid clib name");
+            }
+            if (clibSet.insert(name).second) info.cLibs.push_back(name);
         } else if (key == "fn") {
             std::istringstream value(rest);
             LibraryFunction function;
@@ -283,6 +298,114 @@ LibraryInfo readLibraryObject(const std::string &path,
             if (!functionSet.insert(function.name).second)
                 malformed("duplicate function '" + function.name + "'");
             info.functions.push_back(function);
+        } else if (key == "struct") {
+            std::istringstream value(rest);
+            LibraryStruct structure;
+            std::string kind;
+            std::string sizeText;
+            if (!(value >> structure.name >> kind >> sizeText))
+                malformed("struct needs a name, kind and size");
+            if (!isIdentifier(structure.name))
+                malformed("invalid struct name");
+            if (kind == "class")
+                structure.isClass = true;
+            else if (kind != "struct")
+                malformed("struct kind must be 'struct' or 'class'");
+            try {
+                std::size_t used = 0;
+                long long size = std::stoll(sizeText, &used);
+                if (used != sizeText.size() || size <= 0 || size > (1 << 24))
+                    malformed("invalid struct size");
+                structure.size = static_cast<int>(size);
+            } catch (...) {
+                malformed("invalid struct size");
+            }
+
+            // Format:
+            //   struct <Name> <struct|class> <size>
+            //   struct <Name> <struct|class> <size> <f>:<type>:<off>[:private][,...]
+            // Fields accept both comma and space separators so a hand-written
+            // object is not rejected over punctuation.
+            std::string token;
+            std::set<std::string> fieldSet;
+            while (value >> token) {
+                std::size_t begin = 0;
+                while (begin <= token.size()) {
+                    std::size_t end = token.find(',', begin);
+                    std::string spec = token.substr(
+                        begin, end == std::string::npos ? std::string::npos
+                                                        : end - begin);
+                    begin = end == std::string::npos ? token.size() + 1 : end + 1;
+                    if (spec.empty()) malformed("empty field entry");
+                    std::size_t first = spec.find(':');
+                    std::size_t second =
+                        first == std::string::npos ? std::string::npos
+                                                   : spec.find(':', first + 1);
+                    if (first == std::string::npos || second == std::string::npos)
+                        malformed("field must be name:type:offset");
+                    std::string fieldName = spec.substr(0, first);
+                    std::string typeName =
+                        spec.substr(first + 1, second - first - 1);
+                    std::string trailing = spec.substr(second + 1);
+                    std::string offsetText = trailing;
+                    bool isPrivate = false;
+                    std::size_t third = trailing.find(':');
+                    if (third != std::string::npos) {
+                        offsetText = trailing.substr(0, third);
+                        std::string visibility = trailing.substr(third + 1);
+                        if (visibility != "private")
+                            malformed("unknown field visibility '" + visibility + "'");
+                        isPrivate = true;
+                    }
+                    if (!isIdentifier(fieldName))
+                        malformed("invalid field name '" + fieldName + "'");
+                    if (!fieldSet.insert(fieldName).second)
+                        malformed("duplicate field '" + fieldName + "'");
+                    if (typeName.empty()) malformed("empty field type");
+                    long long offset = -1;
+                    try {
+                        std::size_t used = 0;
+                        offset = std::stoll(offsetText, &used);
+                        if (used != offsetText.size())
+                            malformed("invalid field offset");
+                    } catch (...) {
+                        malformed("invalid field offset");
+                    }
+                    structure.fields.push_back(std::make_tuple(
+                        fieldName, typeName, static_cast<int>(offset), isPrivate));
+                }
+            }
+            if (!structSet.insert(structure.name).second)
+                malformed("duplicate struct '" + structure.name + "'");
+            info.structs.push_back(structure);
+        } else if (key == "method") {
+            std::istringstream value(rest);
+            LibraryMethod method;
+            std::string returnType;
+            if (!(value >> method.owner >> method.name >> returnType))
+                malformed("method needs an owner, name and return type");
+            if (!isIdentifier(method.owner))
+                malformed("invalid method owner");
+            if (!isIdentifier(method.name) || method.name == "main")
+                malformed("invalid method name");
+            method.returnType = returnType;
+            std::string paramList;
+            if (value >> paramList) {
+                std::istringstream list(paramList);
+                std::string typeName;
+                while (std::getline(list, typeName, ',')) {
+                    typeName = trim(typeName);
+                    if (typeName.empty())
+                        malformed("empty method parameter type");
+                    method.params.push_back(typeName);
+                }
+            }
+            std::string extra;
+            if (value >> extra) malformed("extra method metadata");
+            if (!methodSet.insert(method.owner + "." + method.name).second)
+                malformed("duplicate method '" + method.owner + "." +
+                          method.name + "'");
+            info.methods.push_back(method);
         } else {
             malformed("unknown entry '" + key + "'");
         }
@@ -293,6 +416,45 @@ LibraryInfo readLibraryObject(const std::string &path,
                      "missing .paper_exports header (not a Paper library)");
     if (!sawName)
         libraryError(path, line, col, "library metadata has no name");
+
+    // Post-pass: the whole section is in memory now, so struct/type names can be
+    // resolved in any order and offsets can be checked against the final layout.
+    for (const LibraryStruct &structure : info.structs) {
+        if (structure.size % 8 != 0)
+            malformed("struct '" + structure.name + "' size is not 8-byte aligned");
+        for (const auto &field : structure.fields) {
+            const std::string &fieldName = std::get<0>(field);
+            const std::string &typeName = std::get<1>(field);
+            int offset = std::get<2>(field);
+            TypePtr type = types::parseTypeName(typeName);
+            if (!type || type->kind == TypeKind::Void)
+                malformed("unknown field type '" + typeName + "' in struct '" +
+                          structure.name + "'");
+            int slot = type->kind == TypeKind::Dynamic ? 16 : 8;
+            if (offset < 0 || offset % 8 != 0 || offset + slot > structure.size)
+                malformed("bad offset " + std::to_string(offset) + " for field '" +
+                          fieldName + "' in struct '" + structure.name + "'");
+        }
+    }
+    for (const LibraryMethod &method : info.methods) {
+        if (!structSet.count(method.owner))
+            malformed("method '" + method.owner + "." + method.name +
+                      "' names an unknown struct");
+        TypePtr ret = types::parseTypeName(method.returnType);
+        if (!ret)
+            malformed("unknown return type '" + method.returnType +
+                      "' for method '" + method.owner + "." + method.name + "'");
+        for (const std::string &typeName : method.params) {
+            TypePtr param = types::parseTypeName(typeName);
+            if (!param)
+                malformed("unknown parameter type '" + typeName +
+                          "' for method '" + method.owner + "." + method.name + "'");
+            if (param->kind == TypeKind::Void)
+                malformed("void parameter type in method '" + method.owner + "." +
+                          method.name + "'");
+        }
+    }
+
     if (info.name != expectedName)
         libraryError(path, line, col,
                      "library metadata names itself '" + info.name +

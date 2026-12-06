@@ -1,0 +1,30 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>structlib<IMPORT>
+
+function<void> shift(Vec2*: point, int64: dx, int64: dy) {
+    point.x = point.x + dx;
+    point.y = point.y + dy;
+}
+
+function<int> main() {
+    Vec2 p;
+    p.x = 3;
+    p.y = 4;
+    print(p.x + p.y);
+
+    Counter counter;
+    print(counter.add(7));
+    print(counter.add(5));
+    print(counter.get());
+
+    shift(p, 10, 20);
+    print(p.x);
+    print(p.y);
+    print(structlib_sum(p));
+
+    Box box;
+    box.corner.x = 5;
+    box.corner.y = 6;
+    print(box.corner.x + box.corner.y);
+    return 0;
+}

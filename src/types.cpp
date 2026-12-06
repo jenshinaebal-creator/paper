@@ -1,5 +1,7 @@
 #include "types.h"
 
+#include <unordered_map>
+
 namespace paper {
 namespace types {
 
@@ -37,11 +39,22 @@ TypePtr vectorOf(TypePtr element) {
     return t;
 }
 
+TypePtr structType(const std::string &name) {
+    static std::unordered_map<std::string, TypePtr> cache;
+    auto it = cache.find(name);
+    if (it != cache.end()) return it->second;
+    auto t = make(TypeKind::Struct);
+    t->structName = name;
+    cache.emplace(name, t);
+    return t;
+}
+
 bool sameType(const TypePtr &a, const TypePtr &b) {
     if (!a || !b) return false;
     if (a->kind != b->kind) return false;
     if (a->kind == TypeKind::Pointer) return sameType(a->pointee, b->pointee);
     if (a->kind == TypeKind::Vector) return sameType(a->element, b->element);
+    if (a->kind == TypeKind::Struct) return a->structName == b->structName;
     return true;
 }
 
@@ -67,7 +80,8 @@ TypePtr parseTypeName(const std::string &name) {
     if (name == "char") return charType();
     if (name == "dynamic") return dynamicType();
     if (name == "file") return fileType();
-    return nullptr;
+    // Anything else is a struct/class name; sema checks that it was declared.
+    return structType(name);
 }
 
 std::string nameOf(const TypePtr &t) {
@@ -89,6 +103,7 @@ std::string nameOf(const TypePtr &t) {
         case TypeKind::Pointer: return nameOf(t->pointee) + "*";
         case TypeKind::File: return "file";
         case TypeKind::Vector: return "Vector<" + nameOf(t->element) + ">";
+        case TypeKind::Struct: return t->structName;
     }
     return "?";
 }

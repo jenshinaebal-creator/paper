@@ -4,6 +4,7 @@
 #include "lexer.h"
 
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -20,6 +21,7 @@ private:
     size_t pos_ = 0;
     std::string file_;
     int pendingTypeCloses_ = 0;
+    std::set<std::string> structNames_;
 
     const Token &peek(size_t offset = 0) const;
     const Token &advanceToken();
@@ -31,6 +33,7 @@ private:
     [[noreturn]] void error(const Token &token, const std::string &message) const;
 
     static bool isTypeWord(const std::string &word);
+    bool isTypeName(const std::string &word) const;
     bool looksLikeCast();
     TypePtr parseType();
     void expectTypeClose();
@@ -41,6 +44,8 @@ private:
     void parseCLib(Program &program);
     std::shared_ptr<FunctionInfo> parseFunction();
     std::shared_ptr<FunctionInfo> parseCFunction();
+    void parseStruct(Program &program, bool isClass);
+    void scanTypeNames();
     std::shared_ptr<BlockStmt> parseBlock();
     StmtPtr parseStatement();
     StmtPtr parseVarDecl();

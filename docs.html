@@ -442,7 +442,7 @@
 <div class="progress" aria-hidden="true"><span id="progress-bar"></span></div>
 
 <header class="hero" id="top">
-  <p class="eyebrow">Paper 0.7.0 · Language reference</p>
+  <p class="eyebrow">Paper 0.11.0 · Language reference</p>
   <h1>Paper</h1>
   <p class="lede">
     A statically typed, compiled programming language for Linux x86-64.
@@ -564,7 +564,7 @@ print("scripting style");        // compile error: top-level statement</code></p
           <thead><tr><th>Command</th><th>Meaning</th></tr></thead>
           <tbody>
             <tr><td><code>paper build &lt;file.paper&gt; [-o &lt;output&gt;] [--keep]</code></td><td>Compile to an executable. Default output is the input basename without <code>.paper</code>. <code>--keep</code> keeps the emitted <code>.s</code> and runtime source in the temp directory.</td></tr>
-            <tr><td><code>paper compile &lt;file.paper&gt; --library [-o &lt;output.o&gt;] [--keep]</code></td><td>Compile a library to a relocatable <code>.o</code>. Default output is <code>/lib/paper/&lt;input-basename&gt;.o</code>; a bare <code>-o Name.o</code> also goes there, while an <code>-o</code> path with a directory is an explicit override. <code>PAPER_LIBDIR</code> changes the library directory. The output basename without <code>.o</code> is the import name; <code>.o</code> is appended if omitted.</td></tr>
+            <tr><td><code>paper compile &lt;file.paper&gt; --library [-o &lt;output.o&gt;] [--keep] [--c-include &lt;dir&gt;] [--c-flag &lt;flag&gt;]</code></td><td>Compile a library to a relocatable <code>.o</code>. Default output is <code>/lib/paper/&lt;input-basename&gt;.o</code>; a bare <code>-o Name.o</code> also goes there, while an <code>-o</code> path with a directory is an explicit override. <code>PAPER_LIBDIR</code> changes the library directory. The output basename without <code>.o</code> is the import name; <code>.o</code> is appended if omitted. C functions are compiled into the object and <code>&lt;C_LIB&gt;</code> names are recorded for the consumer.</td></tr>
             <tr><td><code>paper run &lt;file.paper&gt; [-- args...]</code></td><td>Compile to a temporary executable and run it. Arguments after <code>--</code> become the program's <code>argv</code>; the program's exit status is returned.</td></tr>
             <tr><td><code>paper asm &lt;file.paper&gt; [--library]</code></td><td>Print the generated assembly. With <code>--library</code>, treat the input as a library and include export metadata.</td></tr>
             <tr><td><code>paper check &lt;file.paper&gt; [--library]</code></td><td>Lex, parse and type-check only. With <code>--library</code>, skip the <code>main</code> requirement.</td></tr>
@@ -839,7 +839,12 @@ import MainLib
 import Vector
 fn add int64 int64,int64
 fn join string string,string
-fn sum int64 Vector&lt;int64&gt;</code></pre>
+fn sum int64 Vector&lt;int64&gt;
+struct Vec2 struct 16 x:int64:0,y:int64:8
+struct Counter class 8 value:int64:0:private
+method Counter add int64 int64
+method Counter get int64
+clib m</code></pre>
       <p>
         The compiler reads this section directly with a bounds-checked ELF
         parser; no <code>nm</code>, <code>objcopy</code> or linker script is
@@ -850,6 +855,24 @@ fn sum int64 Vector&lt;int64&gt;</code></pre>
         <code>string*</code>, ...). A missing, malformed, future-version or
         name-mismatched section is a compile error.
       </p>
+      <p>
+        Exported structs and classes carry their full layout:
+        <code>struct &lt;Name&gt; &lt;struct|class&gt; &lt;size&gt;
+        field:type:offset[:private]...</code>. Methods use
+        <code>method &lt;Struct&gt; &lt;name&gt; &lt;return-type&gt;
+        &lt;param&gt;,...</code>; the hidden <code>this</code> parameter is not
+        part of the metadata. The consumer installs both before it type-checks
+        its own bodies, so an imported struct can be declared, read, written,
+        passed as <code>T*</code> and used to call methods. Field and method
+        types resolve in a post-pass after the whole section is read, so a struct
+        may refer to another struct declared later in the same object.
+      </p>
+      <ul>
+        <li>Unknown keys, duplicate struct/method names, malformed sizes and offsets outside the object all reject the object with a <code>file:line:col</code> diagnostic.</li>
+        <li>Field privacy is part of the layout metadata; method privacy is not recorded, so exported methods are callable by the consumer.</li>
+        <li>Field default expressions are not exported. A consumer declaration of an imported struct zero-initializes its fields.</li>
+        <li>A library struct name that collides with one declared in the consumer is a compile error.</li>
+      </ul>
 
       <h3 id="library-dependencies">Dependencies and linking</h3>
       <p>
@@ -1026,6 +1049,108 @@ function&lt;int&gt; main() {
     print(a.length());     // 2
     return 0;
 };</code></pre>
+    </section>
+
+    <section>
+      <h2 id="structs">Structs and classes</h2>
+
+      <h3 id="struct-declaration">Declaring a struct or class</h3>
+      <pre><code>struct mouse {
+    int x;
+    int y;
+    dynamic label = "67";
+}
+
+class counter {
+private int64 hidden = 41;
+public int64 step = 1;
+
+private function&lt;int64&gt; raw() {
+    return hidden;
+}
+
+public function&lt;int64&gt; bump() {
+    hidden = hidden + 1;
+    return raw() + step;
+}
+}</code></pre>
+      <p>
+        Both keywords declare a named object type; the optional
+        <code>=</code> before <code>{</code> is accepted
+        (<code>struct Mouse = {</code>). Members are separated by newlines
+        and/or semicolons. A member is <code>TYPE name;</code>,
+        <code>TYPE name = &lt;constant&gt;;</code> or a method
+        <code>function&lt;TYPE&gt; name(params) { ... }</code>.
+      </p>
+
+      <h3 id="struct-visibility">Visibility</h3>
+      <p>
+        <code>public</code> and <code>private</code> prefix a member and apply
+        to the members that follow; <code>public:</code> and
+        <code>private:</code> are accepted too. A <code>struct</code> defaults
+        to public and a <code>class</code> to private. A private field or method
+        may only be named from a method of the same type.
+      </p>
+      <pre><code>class box {
+private int64 secret = 5;
+}
+
+function&lt;int&gt; main() {
+    box b;
+    print(b.secret);   // error: field 'secret' is private to 'box'
+    return 0;
+};</code></pre>
+
+      <h3 id="struct-layout">Layout and handles</h3>
+      <p>
+        Fields occupy 8-byte slots in declaration order and <code>dynamic</code>
+        takes 16 bytes; the object size is their sum. A value of a struct or
+        class type is an 8-byte <strong>handle</strong> to a heap object, exactly
+        like <code>Vector</code> and <code>file</code>. Declaring a local
+        allocates it and evaluates each field's declared default in order.
+        Assigning, passing or returning it copies the handle, so two names refer
+        to one object. A <code>Name</code> converts implicitly to a
+        <code>Name*</code> parameter, because the handle already is the address.
+      </p>
+
+      <h3 id="struct-members">Fields, this and methods</h3>
+      <pre><code>struct mouse {
+    int x;
+    int y;
+    int sum() {
+        return x + y;      // bare field means this.x + this.y
+    }
+}
+
+function&lt;int&gt; main() {
+    mouse m;
+    m.x = 10;
+    m.y = 20;
+    print(m.sum());        // 30
+
+    mouse* handle = m;     // same address
+    handle.x = 1;
+    print(m.x);            // 1
+    return 0;
+};</code></pre>
+      <p>
+        <code>value.field</code>, <code>handle.field</code> and
+        <code>this.field</code> all read the same way, and
+        <code>value.field = x</code> — including <code>+=</code> and the other
+        compound forms — is a valid assignment target. <code>this</code> is an
+        ordinary hidden first parameter of the method, so callers pass the
+        receiver as argument 1. A bare call to a sibling method means
+        <code>this.method(...)</code>. Methods never enter the global function
+        table, so two types may both define <code>draw</code>.
+      </p>
+
+      <h3 id="struct-limits">Not supported yet</h3>
+      <ul>
+        <li>Inheritance, virtual methods, constructors with parameters, static methods.</li>
+        <li>Struct literals, <code>Vector&lt;Struct&gt;</code>, structs in <code>dynamic</code> or in C signatures.</li>
+        <li>A struct containing itself by value (detected and rejected).</li>
+        <li>Exporting field default expressions or private-method visibility through a library. Layouts and method signatures are exported (see <a href="#library-metadata">library metadata</a>); imported fields start zeroed and imported methods are callable.</li>
+      </ul>
     </section>
 
     <section>
@@ -1517,13 +1642,49 @@ __C__function&lt;void&gt; glViewport(int32: x, int32: y, int32: w, int32: h);</c
         <code>&lt;C_LIB&gt;</code>.
       </p>
 
+      <h3 id="c-libraries">C inside a library</h3>
+      <p>
+        <code>paper compile --library</code> compiles the generated bridge and
+        merges it into the library object with <code>ld -r</code>, so one
+        <code>.o</code> holds the Paper functions, the wrappers and the embedded
+        C bodies. Wrapper symbols carry the library name
+        (<code>paper_cwrap_&lt;Library&gt;_&lt;name&gt;</code>), so two libraries
+        may wrap the same C function.
+      </p>
+      <p>
+        Every <code>&lt;C_LIB&gt;</code> is written to
+        <code>.paper_exports</code> as a <code>clib &lt;name&gt;</code> line. A
+        consumer importing the library adds those <code>-l</code> flags itself
+        and never needs the header:
+      </p>
+      <pre><code>// cmathlib.paper -- compiled into /lib/paper/cmathlib.o
+&lt;C_IMPORT&gt;math.h&lt;C_IMPORT&gt;
+&lt;C_LIB&gt;m&lt;C_LIB&gt;
+
+__C__function&lt;double&gt; sqrt(double: value);
+
+function&lt;double&gt; cmath_sqrt(double: x) {
+    return sqrt(x);
+}</code></pre>
+      <pre><code>// app.paper -- links -lm automatically
+&lt;IMPORT&gt;MainLib&lt;IMPORT&gt;
+&lt;IMPORT&gt;cmathlib&lt;IMPORT&gt;
+
+function&lt;int&gt; main() {
+    print(cmath_sqrt(2.0));   // 1.41421
+    return 0;
+};</code></pre>
+      <p>
+        <code>--c-include</code> and <code>--c-flag</code> apply to
+        <code>paper compile --library</code> too.
+      </p>
+
       <h3 id="c-restrictions">Restrictions</h3>
       <ul>
-        <li>C interoperability is executable-only. C imports, libs and functions are rejected by <code>paper compile --library</code>.</li>
-        <li>C functions are private to the compilation unit; they are not exported in library metadata.</li>
+        <li>C functions are private to the compilation unit; a library exposes them through ordinary Paper wrapper functions, never through its metadata.</li>
         <li>C declarations require a header prototype; C bodies must be valid C (including semicolons).</li>
         <li>C function names live in the C symbol namespace; do not define names already declared by the included headers.</li>
-        <li>Function-pointer parameters/returns and C++ APIs are not supported directly; object pointers use <code>void*</code>.</li>
+        <li>Function-pointer parameters/returns and C++ APIs are not supported directly; object pointers use <code>void*</code>. Callback-driven APIs cannot be wrapped yet.</li>
       </ul>
     </section>
 
@@ -1663,6 +1824,54 @@ function&lt;int&gt; main() {
         <li>Vectors are reference handles: assignment and argument passing share storage. The header is stable, so appending through a function parameter updates the caller's vector.</li>
         <li>There is no Vector literal, no insert/remove/clear, and no compound assignment to an element.</li>
         <li>Element access is bounds-checked. Growth is capped by the runtime's allocation limit. No GC: vectors live for the process lifetime.</li>
+      </ul>
+
+      <h3 id="paperwindow">PaperWindow</h3>
+      <p>
+        <code>PaperWindow/PaperWindow.paper</code> is a bundled X11 library,
+        compiled by <code>./install.sh</code> into
+        <code>/lib/paper/PaperWindow.o</code>. It is the practical demo of
+        library-exported structs and methods: the consumer declares
+        <code>PaperWindow</code> and <code>Mouse</code> from metadata alone.
+      </p>
+      <pre><code>&lt;IMPORT&gt;MainLib&lt;IMPORT&gt;
+&lt;IMPORT&gt;PaperWindow&lt;IMPORT&gt;
+
+function&lt;int&gt; main() {
+    PaperWindow window;
+    if (!window.init(800, 600, "PaperWindow")) {
+        print("no display");
+        return 1;
+    }
+
+    Mouse mouse;
+    int64 frames = 0;
+    while (window.Poll()) {
+        window.GetMouseWithinWindow(mouse);
+        print(mouse.x);
+        print(mouse.y);
+        frames += 1;
+        if (frames &gt;= 5) { break; };
+    }
+    window.Close();
+    return 0;
+};</code></pre>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Member</th><th>Signature</th><th>Behaviour</th></tr></thead>
+          <tbody>
+            <tr><td><code>init</code></td><td><code>bool init(int w, int h, string title)</code></td><td>Opens the default X display, creates an 800x600-style window, selects <code>StructureNotifyMask | ButtonPressMask</code>, maps and flushes it. Returns false when no display is available; the object stays closed.</td></tr>
+            <tr><td><code>GetMouseWithinWindow</code></td><td><code>void GetMouseWithinWindow(Mouse* mouse)</code></td><td>Calls <code>XQueryPointer</code> through an embedded C body that packs x/y into one word, then writes <code>mouse.x</code> / <code>mouse.y</code>.</td></tr>
+            <tr><td><code>Poll</code></td><td><code>bool Poll()</code></td><td>Drains queued X events and returns false after <code>DestroyNotify</code> (window closed) or when the display is gone. Non-blocking: it never waits for an event.</td></tr>
+            <tr><td><code>Close</code></td><td><code>void Close()</code></td><td>Destroys the X window, closes the display and clears the handle. Safe to call more than once.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <ul>
+        <li><code>Mouse</code> is <code>struct Mouse { int x; int y; }</code>, exported with the library.</li>
+        <li>The library declares Xlib with <code>__C__function</code> and links with <code>&lt;C_LIB&gt;-l:libX11.so.6&lt;C_LIB&gt;</code>: the consumer's link line gets the exact flag, so no developer symlink (<code>libX11.so</code>) is required.</li>
+        <li>Out-parameters are not expressible in Paper, so <code>XQueryPointer</code>'s nine parameters live in the embedded C body. The rest of Xlib is called through the generated Paper-ABI bridge.</li>
+        <li><code>examples/paperwindow.paper</code> takes an iteration cap from <code>argv[1]</code> and exits 1 with a message when no display is available; it never hangs headless.</li>
       </ul>
     </section>
 
@@ -1970,18 +2179,18 @@ paper compile file.paper --library [-o Name.o]</code></pre>
       <h2 id="limitations">Limitations</h2>
       <ul>
         <li>Target is Linux x86-64 only; <code>getch</code> uses <code>termios</code>.</li>
-        <li>No structs, maps, classes, closures, exceptions, global variables, or operator overloading. <code>Vector&lt;T&gt;</code> is the only generic type. Cross-unit sharing uses compiled <code>.o</code> libraries, not source modules.</li>
+        <li>No maps, closures, exceptions, global variables, or operator overloading. Structs and classes have no inheritance, parameterised constructors or static methods; a struct value is a heap handle, so assigning it shares storage. <code>Vector&lt;T&gt;</code> is the only generic type. Cross-unit sharing uses compiled <code>.o</code> libraries, not source modules.</li>
         <li>No <code>for</code>, <code>do</code>, <code>switch</code>, ternary, <code>++</code> or <code>--</code>.</li>
         <li><code>wstring</code>/<code>strutf16</code> support literals, variables, printing and <code>==</code>/<code>!=</code>; string concatenation is <code>string</code> only, and static string ordering is not provided.</li>
         <li>Inline assembly is raw text with no operand constraints, clobber tracking or relocation specifications. It can break the stack frame, calling convention or generated file; labels/directives are emitted verbatim and the compiler cannot verify register or memory effects.</li>
-        <li>C interoperability is executable-only; C imports/libs/functions are rejected in library mode. C declarations need a header prototype, C functions are not exported to libraries, function-pointer parameters/returns and C++ APIs are not supported directly, and <code>dynamic</code>/<code>file</code>/<code>Vector</code>/wide strings cannot cross the C boundary.</li>
+        <li>C interoperability works in executables and libraries; the bridge is merged into library objects and <code>clib</code> metadata supplies the link flags. C declarations need a header prototype, C functions are not exported to consumers, function-pointer parameters/returns and C++ APIs are not supported, and <code>dynamic</code>/<code>file</code>/<code>Vector</code>/wide strings cannot cross the C boundary.</li>
         <li>Pointers are opaque: no dereference, indexing or arithmetic. <code>file.read</code> and <code>rnd</code> accept pointer buffers but cannot check their size.</li>
         <li><code>file.read</code> reads at most 4095 bytes from the start of the file per call and requires a 4096-byte buffer. <code>rnd</code> writes text into a caller buffer of at least 64 bytes.</li>
         <li>Vector elements are 1..16 bytes; there is no Vector literal and no insert/remove/clear API. A declaration without an initializer allocates a vector, and vectors are never freed (no GC).</li>
         <li><code>main</code> may take <code>argc</code> and either <code>Vector&lt;string&gt;</code> or raw <code>string*</code> <code>argv</code>; the raw form cannot be indexed in Paper.</li>
         <li>No garbage collector. All heap allocations live for the process lifetime.</li>
         <li>Integer overflow wraps at the destination width; <code>INT64_MIN / -1</code> traps via <code>idiv</code> overflow.</li>
-        <li>Library objects are ELF relocatables built by this compiler (<code>paperlib 1</code> metadata). Every non-<code>main</code> function is exported; there is no private visibility, namespacing or symbol versioning, and cyclic library dependencies are rejected. Objects must be rebuilt when the metadata format changes.</li>
+        <li>Library objects are ELF relocatables built by this compiler (<code>paperlib 1</code> metadata). Every non-<code>main</code> function is exported; there is no private visibility, namespacing or symbol versioning, and cyclic library dependencies are rejected. Struct layouts and method signatures are exported; field defaults and private-method visibility are not, so imported fields start zeroed and imported methods are callable. Objects must be rebuilt when the metadata format changes.</li>
         <li>Library files must be named <code>&lt;ImportName&gt;.o</code> and are searched in <code>/lib/paper</code> (or <code>PAPER_LIBDIR</code>), the importing source's directory, the current directory and <code>PAPER_LIBPATH</code>. The default library directory may require write permission.</li>
         <li>The compiler itself requires <code>g++</code>/GNU as at compile time; generated programs require libc and libstdc++.</li>
       </ul>
@@ -1991,7 +2200,7 @@ paper compile file.paper --library [-o Name.o]</code></pre>
 </div>
 
 <footer>
-  <span>Paper 0.7.0 · Language documentation</span>
+  <span>Paper 0.10.0 · Language documentation</span>
   <span>Source of truth: <code>README.md</code>, <code>AGENTS.md</code> and the tests under <code>tests/</code>.</span>
 </footer>
 

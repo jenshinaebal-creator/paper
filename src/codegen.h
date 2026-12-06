@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace paper {
@@ -25,6 +26,7 @@ private:
     std::shared_ptr<Program> program_;
     std::string file_;
     bool exportFunctions_ = false;
+    std::unordered_map<std::string, StructInfo *> structs_;
 
     std::string text_;
     std::string rodata_;
@@ -63,6 +65,8 @@ private:
     void emitZero(TypePtr type, int slot);
     void emitLoadThrough(TypePtr type, const std::string &ptrReg);
     void emitStoreThrough(TypePtr type, const std::string &ptrReg);
+    void emitFieldDefaults(TypePtr type, int slot);
+    StructInfo *structInfo(const std::string &name) const;
     void emitIndexStore(const ExprPtr &target, const ExprPtr &value);
     void emitVectorAppend(const ExprPtr &expr);
     void emitInlineAsm(const std::string &text);

@@ -10,9 +10,10 @@ namespace paper {
 using namespace types;
 
 Sema::Sema(std::shared_ptr<Program> program, std::string filename,
-           LibraryMap libraries, bool libraryMode)
+           LibraryMap libraries, bool libraryMode, std::string cPrefix)
     : program_(std::move(program)), file_(std::move(filename)),
-      libraries_(std::move(libraries)), libraryMode_(libraryMode) {}
+      libraries_(std::move(libraries)), libraryMode_(libraryMode),
+      cPrefix_(std::move(cPrefix)) {}
 
 void Sema::error(int line, int col, const std::string &message) const {
     throw CompileError(line, col, message);
@@ -162,6 +163,91 @@ void Sema::installLibrary(const LibraryInfo &library, int line, int col) {
         functions_[fn->name] = fn.get();
         program_->functions.push_back(fn);
     }
+
+    // Library structs are installed before registerStructs, so validateTypeUse
+    // and resolveMember already see them. Their layout comes from the object's
+    // metadata: recomputing it would silently drift from the producer.
+    for (const LibraryStruct &imported : library.structs) {
+        if (findStruct(imported.name)) {
+            error(line, col,
+                  "struct '" + imported.name + "' from library '" + library.name +
+                      "' conflicts with an existing struct");
+        }
+        for (const auto &declared : program_->structs) {
+            if (!declared->isImported && declared->name == imported.name) {
+                error(line, col,
+                      "struct '" + imported.name + "' from library '" +
+                          library.name +
+                          "' conflicts with a struct declared in this file");
+            }
+        }
+
+        auto info = std::make_shared<StructInfo>();
+        info->name = imported.name;
+        info->isClass = imported.isClass;
+        info->isImported = true;
+        info->size = imported.size;
+        info->line = line;
+        info->col = col;
+        for (const auto &field : imported.fields) {
+            FieldInfo entry;
+            entry.name = std::get<0>(field);
+            entry.type = types::parseTypeName(std::get<1>(field));
+            entry.offset = std::get<2>(field);
+            entry.isPrivate = std::get<3>(field);
+            entry.line = line;
+            entry.col = col;
+            info->fields.push_back(entry);
+        }
+
+        // Interned type: the size and class-ness must be visible through every
+        // `Name` reference in the consumer, and codegen allocates from it.
+        TypePtr type = structType(imported.name);
+        type->structSize = imported.size;
+        type->isClass = imported.isClass;
+        structs_[imported.name] = info;
+        program_->structs.push_back(info);
+    }
+
+    // Methods are owner-scoped. They are not added to the global function
+    // table; the call path finds them through StructInfo::methods, and codegen
+    // calls the producer's `paper_m_<Owner>_<name>` symbol.
+    for (const LibraryMethod &imported : library.methods) {
+        StructInfo *owner = findStruct(imported.owner);
+        if (!owner) {
+            error(line, col,
+                  "method '" + imported.owner + "." + imported.name +
+                      "' from library '" + library.name +
+                      "' has no exported struct");
+        }
+        for (FunctionInfo *existing : owner->methods) {
+            if (existing->name == imported.name) {
+                error(line, col,
+                      "method '" + imported.owner + "." + imported.name +
+                          "' from library '" + library.name + "' is duplicated");
+            }
+        }
+
+        auto fn = std::make_shared<FunctionInfo>();
+        fn->name = imported.name;
+        fn->owner = imported.owner;
+        fn->isMethod = true;
+        fn->isBuiltin = true;
+        fn->asmName = "paper_m_" + imported.owner + "_" + imported.name;
+        fn->ret = types::parseTypeName(imported.returnType);
+        fn->line = line;
+        fn->col = col;
+        Param self;
+        self.type = pointerTo(structType(imported.owner));
+        self.name = "this";
+        fn->params.push_back(self);
+        for (std::size_t i = 0; i < imported.params.size(); ++i) {
+            fn->params.push_back(Param{types::parseTypeName(imported.params[i]),
+                                       "arg" + std::to_string(i + 1), nullptr});
+        }
+        owner->methods.push_back(fn.get());
+        program_->functions.push_back(fn);
+    }
 }
 
 void Sema::validateTypeUse(const TypePtr &type, int line, int col) {
@@ -176,11 +262,139 @@ void Sema::validateTypeUse(const TypePtr &type, int line, int col) {
         validateTypeUse(type->element, line, col);
     }
     if (type->kind == TypeKind::Pointer) validateTypeUse(type->pointee, line, col);
+    if (type->kind == TypeKind::Struct) {
+        if (!findStruct(type->structName))
+            error(line, col, "unknown type '" + type->structName + "'");
+    }
+}
+
+StructInfo *Sema::findStruct(const std::string &name) const {
+    auto it = structs_.find(name);
+    return it == structs_.end() ? nullptr : it->second.get();
+}
+
+// True when the enclosing function is a method of `owner`, which is the only
+// place a private member may be named.
+bool Sema::insideOwner(const std::string &owner) const {
+    return current_ && current_->isMethod && current_->owner == owner;
+}
+
+void Sema::registerStructs() {
+    for (const auto &info : program_->structs) {
+        if (info->isImported) continue; // installed and laid out by the library
+        if (structs_.count(info->name))
+            error(info->line, info->col,
+                  "duplicate struct '" + info->name + "'");
+        // Interned type: every `Mouse` reference in the program shares this
+        // object, so the size written during layout is visible everywhere.
+        TypePtr type = structType(info->name);
+        type->isClass = info->isClass;
+        structs_[info->name] = info;
+    }
+
+    for (const auto &info : program_->structs) {
+        if (info->isImported) continue;
+        layoutStruct(info, info->line, info->col);
+    }
+
+    for (const auto &fn : program_->functions) {
+        if (!fn->isMethod) continue;
+        if (fn->isBuiltin) continue; // imported methods keep their metadata
+        StructInfo *owner = findStruct(fn->owner);
+        if (!owner)
+            error(fn->line, fn->col,
+                  "method '" + fn->name + "' has no enclosing struct '" +
+                      fn->owner + "'");
+        if (!fn->body && !fn->isC)
+            error(fn->line, fn->col,
+                  "method '" + fn->name + "' needs a body");
+        if (fn->name == "main")
+            error(fn->line, fn->col, "'main' cannot be a method");
+        if (fn->isC)
+            error(fn->line, fn->col,
+                  "methods cannot be C functions in the current version");
+        for (FunctionInfo *existing : owner->methods) {
+            if (existing->name == fn->name)
+                error(fn->line, fn->col,
+                      "duplicate method '" + fn->name + "' in '" + fn->owner + "'");
+        }
+        // `this` is an ordinary hidden first parameter. Callers pass the
+        // receiver as argument 1, so every existing call path (register
+        // allocation, stack arguments, metadata) keeps working untouched.
+        Param self;
+        self.type = pointerTo(structType(fn->owner));
+        self.name = "this";
+        fn->params.insert(fn->params.begin(), self);
+        owner->methods.push_back(fn.get());
+    }
+}
+
+// Field defaults are ordinary constant expressions: they are type-checked once
+// here, in a scope with no locals, and every declaration of the struct re-emits
+// the already-coerced expression.
+void Sema::resolveFieldDefaults() {
+    current_ = nullptr;
+    scopes_.clear();
+    for (const auto &info : program_->structs) {
+        for (auto &field : info->fields) {
+            if (!field.init) continue;
+            resolveExpr(field.init);
+            field.init = coerce(field.init, field.type, false,
+                                "default value of field '" + field.name + "'");
+        }
+    }
+}
+
+void Sema::layoutStruct(const std::shared_ptr<StructInfo> &info, int line,
+                        int col) {
+    auto state = layoutState_.find(info->name);
+    if (state != layoutState_.end()) {
+        if (state->second == 2) return;
+        error(line, col,
+              "struct '" + info->name + "' contains itself by value");
+    }
+    layoutState_[info->name] = 1;
+
+    int offset = 0;
+    for (auto &field : info->fields) {
+        TypePtr type = field.type;
+        if (!type || type->kind == TypeKind::Void)
+            error(field.line, field.col,
+                  "field '" + field.name + "' cannot have type void");
+        if (type->kind == TypeKind::Struct) {
+            auto nested = structs_.find(type->structName);
+            if (nested == structs_.end())
+                error(field.line, field.col,
+                      "unknown type '" + type->structName + "'");
+            // Imported layouts are authoritative; never recompute them.
+            if (!nested->second->isImported)
+                layoutStruct(nested->second, field.line, field.col);
+        }
+        if (type->kind == TypeKind::File && !hasStdFile_)
+            error(field.line, field.col,
+                  "type 'file' requires <IMPORT>StdFileIO<IMPORT>");
+        if (type->kind == TypeKind::Vector && !hasVector_)
+            error(field.line, field.col,
+                  "type 'Vector' requires <IMPORT>Vector<IMPORT>");
+
+        // Fields sit on 8-byte boundaries; dynamic takes two words.
+        field.offset = offset;
+        offset += type->kind == TypeKind::Dynamic ? 16 : 8;
+    }
+    info->size = offset == 0 ? 8 : offset;
+    structType(info->name)->structSize = info->size;
+    layoutState_[info->name] = 2;
 }
 
 void Sema::registerFunctions() {
     for (auto &fn : program_->functions) {
         if (fn->isBuiltin) continue;
+        if (fn->isMethod) {
+            // Methods are reached through their struct, never through the global
+            // table, so two classes may both define `draw`.
+            fn->asmName = "paper_m_" + fn->owner + "_" + fn->name;
+            continue;
+        }
         auto found = functions_.find(fn->name);
         if (found != functions_.end()) {
             std::string msg = "duplicate function '" + fn->name + "'";
@@ -213,7 +427,7 @@ void Sema::registerFunctions() {
                           "C parameter '" + param.name + "' cannot use type '" +
                               nameOf(param.type) + "'");
             }
-            fn->asmName = cWrapperName(fn->name);
+            fn->asmName = cWrapperName(cPrefix_, fn->name);
             functions_[fn->name] = fn.get();
             continue;
         }
@@ -418,10 +632,37 @@ void Sema::resolveExpr(ExprPtr &expr) {
             expr->type = utf16Type();
             break;
         case Expr::Kind::Var: {
+            if (!hasVar(expr->name) && current_ && current_->isMethod) {
+                StructInfo *owner = findStruct(current_->owner);
+                if (owner) {
+                    for (const auto &field : owner->fields) {
+                        if (field.name != expr->name) continue;
+                        auto self = std::make_shared<Expr>(Expr::Kind::Var);
+                        self->line = expr->line;
+                        self->col = expr->col;
+                        self->name = "this";
+                        self->var = lookupVar("this", expr->line, expr->col);
+                        self->type = self->var->type;
+                        auto member = std::make_shared<Expr>(Expr::Kind::Member);
+                        member->line = expr->line;
+                        member->col = expr->col;
+                        member->name = field.name;
+                        member->a = self;
+                        member->fieldOffset = field.offset;
+                        member->type = field.type;
+                        expr = member;
+                        break;
+                    }
+                }
+                if (expr->kind == Expr::Kind::Member) break;
+            }
             expr->var = lookupVar(expr->name, expr->line, expr->col);
             expr->type = expr->var->type;
             break;
         }
+        case Expr::Kind::Member:
+            resolveMember(expr);
+            break;
         case Expr::Kind::Unary: {
             resolveExpr(expr->a);
             TypePtr t = expr->a->type;
@@ -478,20 +719,35 @@ void Sema::resolveExpr(ExprPtr &expr) {
                 expr->type = expr->a->type;
                 break;
             }
-            if (expr->a->kind != Expr::Kind::Var)
-                error(expr->line, expr->col, "assignment target must be a variable");
+            if (expr->a->kind != Expr::Kind::Var &&
+                expr->a->kind != Expr::Kind::Member)
+                error(expr->line, expr->col,
+                      "assignment target must be a variable or a field");
             resolveExpr(expr->a);
             resolveExpr(expr->b);
             TypePtr target = expr->a->type;
             if (expr->op.empty() || expr->op == "=") {
                 expr->b = coerce(expr->b, target, false, "assignment");
             } else {
-                auto reference = std::make_shared<Expr>(Expr::Kind::Var);
-                reference->line = expr->a->line;
-                reference->col = expr->a->col;
-                reference->name = expr->a->name;
-                reference->var = expr->a->var;
-                reference->type = target;
+                ExprPtr reference;
+                if (expr->a->kind == Expr::Kind::Member) {
+                    auto member = std::make_shared<Expr>(Expr::Kind::Member);
+                    member->line = expr->a->line;
+                    member->col = expr->a->col;
+                    member->name = expr->a->name;
+                    member->a = expr->a->a;
+                    member->fieldOffset = expr->a->fieldOffset;
+                    member->type = target;
+                    reference = member;
+                } else {
+                    auto variable = std::make_shared<Expr>(Expr::Kind::Var);
+                    variable->line = expr->a->line;
+                    variable->col = expr->a->col;
+                    variable->name = expr->a->name;
+                    variable->var = expr->a->var;
+                    variable->type = target;
+                    reference = variable;
+                }
                 auto binary = std::make_shared<Expr>(Expr::Kind::Binary);
                 binary->line = expr->line;
                 binary->col = expr->col;
@@ -720,6 +976,26 @@ void Sema::resolveBinary(ExprPtr &expr) {
 }
 
 void Sema::resolveCall(ExprPtr &expr) {
+    // A bare call inside a method resolves to a method of the same struct, with
+    // `this` as the receiver: `return raw();` means `return this.raw();`.
+    if (expr->name != "" && functions_.find(expr->name) == functions_.end() &&
+        current_ && current_->isMethod && current_->owner == current_->owner) {
+      StructInfo *owner = findStruct(current_->owner);
+      if (owner) {
+        for (FunctionInfo *method : owner->methods) {
+            if (method->name != expr->name) continue;
+            auto self = std::make_shared<Expr>(Expr::Kind::Var);
+            self->line = expr->line;
+            self->col = expr->col;
+            self->name = "this";
+            self->var = lookupVar("this", expr->line, expr->col);
+            self->type = self->var->type;
+            expr->receiver = self;
+            resolveObjectMethod(expr);
+            return;
+        }
+      }
+    }
     auto found = functions_.find(expr->name);
     if (found == functions_.end()) {
         std::string message = "unknown function '" + expr->name + "'";
@@ -787,6 +1063,13 @@ void Sema::resolveMethodCall(ExprPtr &expr) {
 
     resolveExpr(receiver);
     TypePtr receiverType = receiver->type;
+
+    if (receiverType->kind == TypeKind::Struct ||
+        (receiverType->kind == TypeKind::Pointer && receiverType->pointee &&
+         receiverType->pointee->kind == TypeKind::Struct)) {
+        resolveObjectMethod(expr);
+        return;
+    }
 
     if (receiverType->kind == TypeKind::Vector) {
         if (method == "length") {
@@ -889,6 +1172,88 @@ void Sema::resolveMethodCall(ExprPtr &expr) {
     expr->type = fn->ret;
 }
 
+// `value.field` and `handle.field`. A struct value is an 8-byte handle to its
+// object, and a `Struct*` is the same address, so both forms load through the
+// same base pointer.
+void Sema::resolveMember(ExprPtr &expr) {
+    resolveExpr(expr->a);
+    TypePtr base = expr->a->type;
+    if (base->kind == TypeKind::Pointer) base = base->pointee;
+    if (!base || base->kind != TypeKind::Struct)
+        error(expr->line, expr->col,
+              "type '" + nameOf(expr->a->type) + "' has no field '" + expr->name +
+                  "'");
+    StructInfo *info = findStruct(base->structName);
+    if (!info)
+        error(expr->line, expr->col, "unknown type '" + base->structName + "'");
+    for (const auto &field : info->fields) {
+        if (field.name != expr->name) continue;
+        if (field.isPrivate && !insideOwner(info->name))
+            error(expr->line, expr->col,
+                  "field '" + expr->name + "' is private to '" + info->name + "'");
+        expr->fieldOffset = field.offset;
+        expr->type = field.type;
+        return;
+    }
+    for (FunctionInfo *method : info->methods) {
+        if (method->name == expr->name)
+            error(expr->line, expr->col,
+                  "'" + expr->name + "' is a method of '" + info->name +
+                      "'; call it with (...)");
+    }
+    error(expr->line, expr->col,
+          "'" + info->name + "' has no field '" + expr->name + "'");
+}
+
+void Sema::resolveObjectMethod(ExprPtr &expr) {
+    ExprPtr receiver = expr->receiver;
+    resolveExpr(receiver);
+    TypePtr base = receiver->type;
+    if (base->kind == TypeKind::Pointer) base = base->pointee;
+    StructInfo *info = findStruct(base->structName);
+    if (!info)
+        error(expr->line, expr->col, "unknown type '" + base->structName + "'");
+
+    FunctionInfo *method = nullptr;
+    for (FunctionInfo *candidate : info->methods) {
+        if (candidate->name == expr->name) {
+            method = candidate;
+            break;
+        }
+    }
+    if (!method) {
+        std::string available;
+        for (FunctionInfo *candidate : info->methods) {
+            if (!available.empty()) available += ", ";
+            if (candidate->isPrivate && !insideOwner(info->name)) continue;
+            available += candidate->name;
+        }
+        error(expr->line, expr->col,
+              "'" + info->name + "' has no method '" + expr->name +
+                  "'" + (available.empty() ? "" : " (available: " + available + ")"));
+    }
+    if (method->isPrivate && !insideOwner(info->name))
+        error(expr->line, expr->col,
+              "method '" + expr->name + "' is private to '" + info->name + "'");
+
+    size_t expected = method->params.size() - 1; // params[0] is `this`
+    if (expr->args.size() != expected)
+        error(expr->line, expr->col,
+              method->name + " expects " + std::to_string(expected) +
+                  " argument(s), got " + std::to_string(expr->args.size()));
+    for (size_t i = 0; i < expr->args.size(); ++i) {
+        resolveExpr(expr->args[i]);
+        expr->args[i] = coerce(expr->args[i], method->params[i + 1].type, false,
+                               "argument " + std::to_string(i + 1) + " of '" +
+                                   method->name + "'");
+    }
+    // The receiver becomes argument 1, exactly like the file-handle methods.
+    expr->args.insert(expr->args.begin(), receiver);
+    expr->receiver = nullptr;
+    expr->fn = method;
+    expr->type = method->ret;
+}
+
 ExprPtr Sema::coerce(ExprPtr expr, TypePtr target, bool explicitOnly,
                      const std::string &context) {
     TypePtr from = expr->type;
@@ -978,7 +1343,8 @@ bool Sema::canImplicit(TypePtr from, TypePtr to) {
     if (to->kind == TypeKind::Dynamic)
         return from->kind != TypeKind::Pointer &&
                from->kind != TypeKind::File &&
-               from->kind != TypeKind::Vector;
+               from->kind != TypeKind::Vector &&
+               from->kind != TypeKind::Struct;
     if (from->kind == TypeKind::Dynamic) return to->kind == TypeKind::Bool;
 
     if (from->kind == TypeKind::Bool) {
@@ -1006,6 +1372,12 @@ bool Sema::canImplicit(TypePtr from, TypePtr to) {
 
     if (from->kind == TypeKind::String) return to->kind == TypeKind::Pointer;
     if (from->kind == TypeKind::Pointer) return false;
+    // A struct value already is the address of its object, so handing it to a
+    // `Struct*` parameter needs no conversion instruction at all.
+    if (from->kind == TypeKind::Struct && to->kind == TypeKind::Pointer &&
+        to->pointee && to->pointee->kind == TypeKind::Struct &&
+        from->structName == to->pointee->structName)
+        return true;
 
     return false;
 }
@@ -1017,7 +1389,8 @@ bool Sema::canExplicit(TypePtr from, TypePtr to) {
     if (to->kind == TypeKind::Dynamic)
         return from->kind != TypeKind::Pointer &&
                from->kind != TypeKind::File &&
-               from->kind != TypeKind::Vector;
+               from->kind != TypeKind::Vector &&
+               from->kind != TypeKind::Struct;
     if (from->kind == TypeKind::Dynamic) {
         switch (to->kind) {
             case TypeKind::Bool:
@@ -1042,36 +1415,21 @@ bool Sema::canExplicit(TypePtr from, TypePtr to) {
     if (from->kind == TypeKind::String && to->kind == TypeKind::Pointer) return true;
     if (from->kind == TypeKind::Pointer && to->kind == TypeKind::String) return true;
     if (from->kind == TypeKind::Pointer && to->kind == TypeKind::Pointer) return true;
+    if (from->kind == TypeKind::Struct && to->kind == TypeKind::Pointer &&
+        to->pointee && to->pointee->kind == TypeKind::Struct &&
+        from->structName == to->pointee->structName)
+        return true;
+    if (from->kind == TypeKind::Pointer && to->kind == TypeKind::Struct &&
+        from->pointee && from->pointee->kind == TypeKind::Struct &&
+        from->pointee->structName == to->structName)
+        return true;
     return false;
 }
 
 void Sema::run() {
-    if (libraryMode_) {
-        int line = 1, col = 1;
-        bool hasC = false;
-        if (!program_->cImports.empty()) {
-            hasC = true;
-            line = program_->cImports.front().line;
-            col = program_->cImports.front().col;
-        } else if (!program_->cLibs.empty()) {
-            hasC = true;
-            line = program_->cLibs.front().line;
-            col = program_->cLibs.front().col;
-        } else {
-            for (const auto &fn : program_->functions) {
-                if (fn->isC) {
-                    hasC = true;
-                    line = fn->line;
-                    col = fn->col;
-                    break;
-                }
-            }
-        }
-        if (hasC)
-            error(line, col,
-                  "C interoperability is not supported in library mode yet");
-    }
-
+    // C interoperability is allowed in library mode: the driver compiles the
+    // generated bridge and merges it into the library object, and records the
+    // <C_LIB> names in .paper_exports so consumers add them to their link line.
     std::vector<const ImportDecl *> customImports;
     for (const auto &import : program_->imports) {
         if (import.name == "MainLib") {
@@ -1101,7 +1459,9 @@ void Sema::run() {
             installLibrary(library->second, import->line, import->col);
     }
 
+    registerStructs();
     registerFunctions();
+    resolveFieldDefaults();
     checkEntryPoint();
 
     for (auto &fn : program_->functions) {

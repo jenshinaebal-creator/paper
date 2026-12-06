@@ -1,0 +1,11 @@
+<IMPORT>MainLib<IMPORT>
+
+class box {
+private int64 secret = 5;
+}
+
+function<int> main() {
+    box b;
+    print(b.secret);
+    return 0;
+};

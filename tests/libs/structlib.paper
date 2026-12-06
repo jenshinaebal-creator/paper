@@ -1,0 +1,31 @@
+// A library that exports a struct, a class with methods, and a function that
+// takes a struct pointer. The consumer must be able to type-check all of them
+// from the metadata alone.
+
+// Box is declared before Vec2 to prove the metadata post-pass resolves struct
+// field types regardless of order.
+struct Box {
+    Vec2 corner;
+}
+
+struct Vec2 {
+    int x;
+    int y;
+}
+
+class Counter {
+private int64 value;
+
+public function<int64> add(int64: amount) {
+    value = value + amount;
+    return value;
+}
+
+public function<int64> get() {
+    return value;
+}
+}
+
+function<int64> structlib_sum(Vec2*: point) {
+    return point.x + point.y;
+}

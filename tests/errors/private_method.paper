@@ -1,0 +1,13 @@
+<IMPORT>MainLib<IMPORT>
+
+class box {
+private function<int64> peek() {
+    return 1;
+}
+}
+
+function<int> main() {
+    box b;
+    print(b.peek());
+    return 0;
+};
