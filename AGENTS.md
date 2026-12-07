@@ -14,9 +14,11 @@ Implemented in this repository:
   modules cover driver, lexer, parser, sema, x86-64 codegen, ELF metadata and
   the C bridge, and are concatenated into `.build/compiler.paper` by
   `src/build.sh`.
-* Bootstrap: `make` rebuilds `./paper` with the existing compiler, or with the
-  local `src/bootstrap/paper` seed (gitignored) on a clean checkout. A compiler
-  on `PATH` also works. The seed is also used to run the stage1 -> stage2 -> stage3 chain in `src/README.md`.
+* Bootstrap: `make` rebuilds `./paper` with the existing compiler, a local
+  `src/bootstrap/paper` seed, or a `paper` on `PATH`. On a clean checkout with
+  none of those it runs `src/fetch-bootstrap.sh`, which downloads the
+  checksummed seed from the `bootstrap-2.0.0` GitHub release. The seed is
+  gitignored; offline builds can supply it manually.
 * Runtime (MainLib, StdFileIO, Rnd_O, Sys, Vector) written in Paper plus raw
   Linux x86-64 syscalls. `src/build.sh` builds and merges the four runtime
   objects into `paper_runtime.o` next to the compiler; it is the default runtime
@@ -849,8 +851,9 @@ __C__function<double> sqrt(double: value);
   and toolchain). `src/build.sh` concatenates the modules in that order,
   builds the compiler, then builds and merges the runtime object next to it.
   `src/bootstrap/paper` is the local seed (gitignored) used when `./paper`
-  does not exist; a `paper` on `PATH` is the final fallback. `src/README.md` records the bootstrap, timings, decisions and
-  known gaps.
+  does not exist; a `paper` on `PATH` is the next fallback, and
+  `src/fetch-bootstrap.sh` downloads a checksummed seed when nothing is found.
+  `src/README.md` records the bootstrap, timings, decisions and known gaps.
 * `tests/differential.sh`: bootstrap-vs-stage harness over `tests/cases`,
   `tests/errors`, `tests/libs` and every consumer; `paper asm` output,
   stdout/stderr and exit status must match byte-for-byte.
@@ -946,9 +949,10 @@ library search/link behavior in sync, and keep failure paths fail-closed
 * The compiler's string literals are NUL-terminated, so a literal containing an
   embedded `\0` is truncated at that byte in generated `.byte` data.
 * The driver shells out to `mktemp`, `realpath`, `test`, `rm` and `mkdir`.
-* Building from a clean checkout needs an existing Paper compiler: `./paper`, a
-  seed at `src/bootstrap/paper`, or `paper` on `PATH`. The seed is Linux x86-64
-  and gitignored; there is no C++ fallback.
+* Building from a clean checkout downloads a Linux x86-64 seed from GitHub once
+  (`src/fetch-bootstrap.sh`, checksum-verified). Offline builds need a
+  `paper` on `PATH`, a seed in `src/bootstrap/`, or `PAPER=...`; there is no C++
+  fallback.
 * `main` accepts `argc` and either a `Vector<string>` or raw `string*` `argv`;
   the raw form cannot be indexed in Paper.
 * Driver requires `g++`/GNU as for assembly/linking; set `PAPER_CXX` to override

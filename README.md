@@ -64,9 +64,11 @@ override both locations:
 
 Requirements: Linux x86-64, `g++` + GNU `as` on `PATH` at compile time (the
 driver assembles the emitted `.s` and links the runtime object), and libc for
-generated programs. Building from a clean checkout needs an existing Paper compiler: `./paper`,
-a seed at `src/bootstrap/paper` (gitignored), or `paper` on `PATH`; `make`
-then rebuilds `./paper` with itself.
+generated programs. A clean checkout needs no compiler: `make` downloads a checksummed bootstrap
+seed from the `bootstrap-2.0.0` GitHub release into `src/bootstrap/` when
+`./paper`, a local seed and a `paper` on `PATH` are all absent. Offline builds
+can place one in `src/bootstrap/paper` or set `PAPER=...`; mirrors can set
+`PAPER_BOOTSTRAP_URL`.
 Set `PAPER_CXX` to use a different linker driver.
 
 ## Commands
@@ -1065,7 +1067,8 @@ PAPER=src/bootstrap/paper OUT=src/.build/stage1/paperc1 \
 | `docs.html` | self-contained language reference |
 | `examples/` | runnable sample programs; library examples in `examples/library/` |
 | `tests/` | end-to-end cases, library cases and expected output; `make test` |
-| `src/bootstrap/` | gitignored local seed slot (`paper`, `paper_runtime.o`); put a Paper compiler there for a source-only build |
+| `src/bootstrap/` | gitignored local seed slot (`paper`, `paper_runtime.o`), filled by `src/fetch-bootstrap.sh` or a manual compiler |
+| `src/fetch-bootstrap.sh` | downloads and checksum-verifies the bootstrap seed release assets |
 
 Generated code uses Intel-syntax GNU assembly, RIP-relative literals, a 16-byte
 stack alignment invariant, and System V argument registers. User `main` is
@@ -1097,9 +1100,10 @@ without the runtime.
   output keeps program order with Paper's raw writes; C code from a non-bridge
   library can still flush late.
 * The compiler is built from `src/*.paper`. The driver shells out to
-  `mktemp`, `realpath`, `test`, `rm` and `mkdir`. A clean checkout needs an
-  existing Paper compiler: `./paper`, a seed at `src/bootstrap/paper`
-  (gitignored), or `paper` on `PATH`.
+  `mktemp`, `realpath`, `test`, `rm` and `mkdir`. A clean checkout downloads
+  the bootstrap seed once from GitHub (`src/fetch-bootstrap.sh`, checksummed);
+  offline builds need `paper` on `PATH`, a seed in `src/bootstrap/`, or
+  `PAPER=...`.
 * Paper string literals are NUL-terminated in the compiler's token model, so a
   literal containing an embedded `\0` is truncated in generated data.
 * Pointers are opaque buffers: no dereference syntax, indexing, or arithmetic.

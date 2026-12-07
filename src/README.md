@@ -1,9 +1,9 @@
 # Paper 2.0.0 — the Paper compiler
 
 The compiler and the runtime are written in Paper. `./paper` is this compiler:
-`src/*.paper` concatenated by `src/build.sh` and compiled by the
-previous Paper compiler (or a local bootstrap seed / `paper` on `PATH` on a
-clean checkout).
+`src/*.paper` concatenated by `src/build.sh` and compiled by the previous
+Paper compiler, a local bootstrap seed, `paper` on `PATH`, or a seed downloaded
+by `src/fetch-bootstrap.sh` on a clean checkout.
 The language, CLI, diagnostics, calling convention, generated assembly and
 `paperlib 2` metadata are unchanged from 1.0.0.
 
@@ -23,7 +23,8 @@ The language, CLI, diagnostics, calling convention, generated assembly and
 | `src/cffi.paper` | C signature mapping and generated bridge source |
 | `src/driver.paper` | CLI, temp dirs, toolchain invocation, library metadata writer, all five commands |
 | `src/build.sh` | concatenates the modules into `.build/compiler.paper`, builds the compiler, then builds the merged Paper runtime next to it |
-| `src/bootstrap/` | gitignored local seed slot; `paper` there is used when `./paper` is absent, then a `paper` on `PATH` |
+| `src/bootstrap/` | gitignored local seed slot; `paper` there is used when `./paper` is absent, then `paper` on `PATH` |
+| `src/fetch-bootstrap.sh` | downloads and SHA-256-verifies the `bootstrap-2.0.0` release assets when no compiler is available |
 | `runtime/` | the runtime, written in Paper plus raw Linux x86-64 syscalls |
 
 ## Build and bootstrap
@@ -35,7 +36,8 @@ PAPER_BIN=./paper ./tests/run.sh
 ```
 
 `src/build.sh` selects a compiler in this order: `$PAPER`, `./paper`,
-`src/bootstrap/paper`, then a `paper` on `PATH`. `BUILD_DIR` selects the scratch directory and `OUT`
+`src/bootstrap/paper`, a `paper` on `PATH`, then `src/fetch-bootstrap.sh`
+(checksummed download; `PAPER_BOOTSTRAP_URL` overrides the release base). `BUILD_DIR` selects the scratch directory and `OUT`
 the output binary. After linking the compiler, the script uses it to compile
 `runtime/MainLib.paper`, `StdFileIO.paper`, `Rnd_O.paper` and `Vector.paper`
 with `--library --runtime-symbols`, merges them with `ld -r`, and writes
@@ -55,8 +57,9 @@ PAPER=src/.build/stage2/paperc2 OUT=src/.build/stage3/paperc3 \
 ```
 
 Each stage also produces its own `paper_runtime.o` next to the binary, so
-stage2 and stage3 run on the Paper runtime. `src/bootstrap/paper` is a local
-seed slot (gitignored); the checked-in tree contains source only.
+stage2 and stage3 run on the Paper runtime. `src/bootstrap/` is a gitignored
+local seed slot filled by `src/fetch-bootstrap.sh` when needed; the checked-in
+tree contains source only.
 
 ## Verification
 

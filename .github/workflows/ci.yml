@@ -1,0 +1,17 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bootstrap, suite and differential
+        run: |
+          make test
+          ./tests/differential.sh
+      - name: Runtime object
+        run: make runtime

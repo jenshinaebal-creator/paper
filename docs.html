@@ -533,10 +533,15 @@ function&lt;int&gt; main(int: argc, Vector&lt;string&gt;: argv) {
       <p>
         Requirements: Linux x86-64, <code>g++</code> plus GNU <code>as</code> on
         <code>PATH</code> at compile time, and libc for generated programs.
-        A clean checkout needs an existing Paper compiler: <code>./paper</code>, a
-        seed at <code>src/bootstrap/paper</code> (gitignored), or
-        <code>paper</code> on <code>PATH</code>; later builds use
-        <code>./paper</code> to rebuild itself.
+        A clean checkout with no <code>./paper</code>, local seed or
+        <code>paper</code> on <code>PATH</code> downloads a checksummed
+        bootstrap seed from the <code>bootstrap-2.0.0</code> GitHub release into
+        <code>src/bootstrap/</code>; later builds use <code>./paper</code> to
+        rebuild itself. Offline builds can place a seed there or set
+        <code>PAPER=...</code>; mirrors can set
+        <code>PAPER_BOOTSTRAP_URL</code>.<br>
+        <code>src/fetch-bootstrap.sh</code> implements the download and SHA-256
+        verification.
       </p>
       <pre><code>make
 ./paper run examples/hello.paper
@@ -2206,6 +2211,7 @@ PAPER_BIN=src/.build/stage1/paperc1 ./tests/run.sh
           <tbody>
             <tr><td><code>src/</code></td><td>Compiler modules (<code>prelude</code> through <code>driver</code>) and <code>build.sh</code>; <code>make</code> rebuilds <code>./paper</code> and its runtime object.</td></tr>
             <tr><td><code>src/bootstrap/</code></td><td>Gitignored local seed slot for a Linux x86-64 Paper compiler and its <code>paper_runtime.o</code>.</td></tr>
+            <tr><td><code>src/fetch-bootstrap.sh</code></td><td>Downloads and checksum-verifies the bootstrap release assets.</td></tr>
             <tr><td><code>src/README.md</code></td><td>Bootstrap record, timings, design decisions and known gaps for 2.0.0.</td></tr>
             <tr><td><code>tests/differential.sh</code></td><td>Bootstrap-vs-stage comparison of assembly/metadata and program stdout/stderr/exit status.</td></tr>
             <tr><td><code>runtime/</code></td><td>Pure-Paper runtime sources (syscalls + inline assembly, no C interop) and <code>build.sh</code>; linked with <code>--runtime</code>.</td></tr>
@@ -2441,7 +2447,7 @@ paper run file.paper --runtime paper_runtime.o</code></pre>
         <li>Integer overflow wraps at the destination width; <code>INT64_MIN / -1</code> traps via <code>idiv</code> overflow.</li>
         <li>Library objects are ELF relocatables built by this compiler (<code>paperlib 2</code> metadata; version 1 is still read). Every non-<code>main</code> function is exported; there is no private visibility, namespacing or symbol versioning, and cyclic library dependencies are rejected. Struct layouts, method signatures and constants are exported; field defaults and private-method visibility are not, so imported fields start zeroed and imported methods are callable. Objects must be rebuilt when the metadata format changes.</li>
         <li>Library files must be named <code>&lt;ImportName&gt;.o</code> and are searched in <code>/lib/paper</code> (or <code>PAPER_LIBDIR</code>), the importing source's directory, the current directory and <code>PAPER_LIBPATH</code>. The default library directory may require write permission.</li>
-        <li>The compiler itself requires <code>g++</code>/GNU <code>as</code> at compile time; generated programs require libc. Building on a clean checkout uses the local Linux x86-64 <code>src/bootstrap/paper</code> seed (gitignored), and the driver shells out to <code>mktemp</code>, <code>realpath</code>, <code>test</code>, <code>rm</code> and <code>mkdir</code>.</li>
+        <li>The compiler itself requires <code>g++</code>/GNU <code>as</code> at compile time; generated programs require libc. A clean checkout downloads the Linux x86-64 bootstrap seed once from GitHub (<code>src/fetch-bootstrap.sh</code>, checksum-verified); the driver shells out to <code>mktemp</code>, <code>realpath</code>, <code>test</code>, <code>rm</code> and <code>mkdir</code>.</li>
         <li>The runtime uses a non-freeing bump allocator, implements <code>%g</code> with six significant digits, and rejects <code>"-9223372036854775808"</code> as <code>parse_int</code> overflow. The generated C bridge makes C <code>stdout</code>/<code>stderr</code> unbuffered so embedded C output keeps program order; C code from a non-bridge library can still flush late. Paper string literals with an embedded <code>\0</code> are truncated in generated data.</li>
       </ul>
     </section>

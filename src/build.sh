@@ -22,6 +22,9 @@ if [[ -z "$paper_bin" ]]; then
         paper_bin=$root/src/bootstrap/paper
     elif command -v paper >/dev/null 2>&1; then
         paper_bin=$(command -v paper)
+    elif [[ -x "$root/src/fetch-bootstrap.sh" ]]; then
+        "$root/src/fetch-bootstrap.sh" "$root/src/bootstrap"
+        paper_bin=$root/src/bootstrap/paper
     else
         echo "src/build.sh: no Paper compiler found" >&2
         echo "place one at ./paper or src/bootstrap/paper, or set PAPER=..." >&2
