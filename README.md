@@ -65,7 +65,7 @@ override both locations:
 Requirements: Linux x86-64, `g++` + GNU `as` on `PATH` at compile time (the
 driver assembles the emitted `.s` and links the runtime object), and libc for
 generated programs. A clean checkout needs no compiler: `make` downloads a checksummed bootstrap
-seed from the `bootstrap-2.0.0` GitHub release into `src/bootstrap/` when
+seed from the `bootstrap-2.0.1` GitHub release into `src/bootstrap/` when
 `./paper`, a local seed and a `paper` on `PATH` are all absent. Offline builds
 can place one in `src/bootstrap/paper` or set `PAPER=...`; mirrors can set
 `PAPER_BOOTSTRAP_URL`. `PAPER_BOOTSTRAP_FORCE=1` makes the build fetch the

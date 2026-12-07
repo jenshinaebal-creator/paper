@@ -12,9 +12,9 @@ set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 dir=${1:-$root/src/bootstrap}
-base=${PAPER_BOOTSTRAP_URL:-https://github.com/jenshinaebal-creator/paper/releases/download/bootstrap-2.0.0}
+base=${PAPER_BOOTSTRAP_URL:-https://github.com/jenshinaebal-creator/paper/releases/download/bootstrap-2.0.1}
 
-paper_sha=644b07fae73508404c60069cb864cd8b3614ca30742bbb04dd3ed3ae1afd485d
+paper_sha=383498462d723d0141b274db88fba4ce58675e2284ad15141b9fd5e553df6aea
 runtime_sha=219bfed3298de4dd6c22e187ccdac12599cf46b29d091d7333b66ea00b3ebee9
 
 hash_of() {

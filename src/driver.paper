@@ -20,12 +20,20 @@ function<string> drv_library_dir() {
     return "/lib/paper";
 };
 
+// readlink(2) directly: running `readlink /proc/self/exe` through the shell
+// would resolve the shell's executable, not this compiler.
+function<int64> drv_readlink(string: path, string*: buffer, int64: size) {
+    inline__asm__(mov rax, 89
+                  syscall
+                  leave
+                  ret);
+};
+
 function<string> drv_self_dir() {
-    CmdResult result = u_capture("readlink -f /proc/self/exe");
-    if (result.status != 0) return ".";
-    string path = u_trim(result.text);
-    if (path == "") return ".";
-    return u_dirname(path);
+    string buffer = alloc(4096);
+    int64 length = drv_readlink("/proc/self/exe", buffer, 4095);
+    if (length <= 0) return ".";
+    return u_dirname(string: buffer);
 };
 
 // The default runtime is the Paper-hosted object built next to the compiler

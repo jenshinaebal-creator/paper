@@ -62,7 +62,14 @@ for module in "${modules[@]}"; do
     printf '\n' >>"$build_dir/compiler.paper"
 done
 
-"$paper_bin" build "$build_dir/compiler.paper" -o "$out"
+# A seed may live in src/bootstrap with its runtime object; pass it explicitly so
+# the bootstrap build does not depend on compiler-relative runtime discovery.
+runtime_hint="$(cd "$(dirname "$paper_bin")" && pwd)/paper_runtime.o"
+if [[ -f "$runtime_hint" ]]; then
+    PAPER_RUNTIME="$runtime_hint" "$paper_bin" build "$build_dir/compiler.paper" -o "$out"
+else
+    "$paper_bin" build "$build_dir/compiler.paper" -o "$out"
+fi
 
 # Build the runtime with the compiler we just produced, then merge the four
 # objects into the single `--runtime` object the driver links by default.

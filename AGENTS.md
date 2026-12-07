@@ -17,7 +17,7 @@ Implemented in this repository:
 * Bootstrap: `make` rebuilds `./paper` with the existing compiler, a local
   `src/bootstrap/paper` seed, or a `paper` on `PATH`. On a clean checkout with
   none of those it runs `src/fetch-bootstrap.sh`, which downloads the
-  checksummed seed from the `bootstrap-2.0.0` GitHub release. The seed is
+  checksummed seed from the `bootstrap-2.0.1` GitHub release. The seed is
   gitignored; offline builds can supply it manually.
 * Runtime (MainLib, StdFileIO, Rnd_O, Sys, Vector) written in Paper plus raw
   Linux x86-64 syscalls. `src/build.sh` builds and merges the four runtime

@@ -24,7 +24,7 @@ The language, CLI, diagnostics, calling convention, generated assembly and
 | `src/driver.paper` | CLI, temp dirs, toolchain invocation, library metadata writer, all five commands |
 | `src/build.sh` | concatenates the modules into `.build/compiler.paper`, builds the compiler, then builds the merged Paper runtime next to it |
 | `src/bootstrap/` | gitignored local seed slot; `paper` there is used when `./paper` is absent, then `paper` on `PATH` |
-| `src/fetch-bootstrap.sh` | downloads and SHA-256-verifies the `bootstrap-2.0.0` release assets when no compiler is available |
+| `src/fetch-bootstrap.sh` | downloads and SHA-256-verifies the `bootstrap-2.0.1` release assets when no compiler is available |
 | `runtime/` | the runtime, written in Paper plus raw Linux x86-64 syscalls |
 
 ## Build and bootstrap
