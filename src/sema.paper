@@ -99,10 +99,113 @@ function<void> sema_add_builtin(Ctx: c, Func: fn) {
     c.program.functions.append(fn);
 };
 
+function<string> sema_symbol_name(string: name) {
+    bytes data = bytes_from_string(name);
+    bytes out = bytes_alloc(0);
+    int64 index = 0;
+    while (index < data.length()) {
+        int byte = u_byte(data, index);
+        if (byte == 46) out.append_char('_');
+        else out.append_char(char: byte);
+        index += 1;
+    };
+    return out.to_string();
+};
+
+function<string> sema_func_key(Func: fn) {
+    if (fn.ns == "") return fn.name;
+    return fn.ns + "." + fn.name;
+};
+
+function<bool> sema_has_dot(string: name) {
+    bytes data = bytes_from_string(name);
+    int64 index = 0;
+    while (index < data.length()) {
+        if (u_byte(data, index) == 46) return true;
+        index += 1;
+    };
+    return false;
+};
+
+function<string> sema_parent_namespace(string: name) {
+    bytes data = bytes_from_string(name);
+    int64 index = data.length() - 1;
+    while (index >= 0) {
+        if (u_byte(data, index) == 46)
+            return u_slice(data, 0, index);
+        index -= 1;
+    };
+    return "";
+};
+
+function<Vector<string>> sema_scope_prefixes(Ctx: c) {
+    Vector<string> prefixes;
+    string current = sema_active_namespace(c);
+    while (current != "") {
+        prefixes.append(current);
+        current = sema_parent_namespace(current);
+    };
+    return prefixes;
+};
+
+function<Func> sema_func_find_in_scope(Ctx: c, string: name, string: scope) {
+    string current = scope;
+    while (current != "") {
+        Func found = sema_func_find(c, current + "." + name);
+        if (found.name != "") return found;
+        current = sema_parent_namespace(current);
+    };
+    return sema_func_find(c, name);
+};
+
+function<string> sema_active_namespace(Ctx: c) {
+    if (c.hasCurrentFunction == 1) return c.currentFn.ns;
+    return c.currentNamespace;
+};
+
+function<bool> sema_namespace_contains(string: inner, string: outer) {
+    if (outer == "") return false;
+    if (inner == outer) return true;
+    bytes data = bytes_from_string(inner);
+    if (u_starts_with_at(data, 0, outer + ".") == 1) return true;
+    return false;
+};
+
+function<bool> sema_can_access_private(Ctx: c, string: declarationNamespace) {
+    return sema_namespace_contains(sema_active_namespace(c), declarationNamespace);
+};
+
+function<void> sema_check_private_const(Ctx: c, ConstInfo: constant, int: line, int: col) {
+    if (constant.isPrivate == 1 && sema_can_access_private(c, constant.ns) == 0)
+        sema_error(c, line, col,
+                   "constant '" + constant.name + "' is private to namespace '" +
+                       constant.ns + "'");
+};
+
+function<string> sema_const_member_path(Node: expr) {
+    if (expr.kind == N_VAR) return expr.s;
+    if (expr.kind == N_MEMBER) {
+        string base = sema_const_member_path(expr.a);
+        if (base == "") return "";
+        return base + "." + expr.s;
+    }
+    return "";
+};
+
+function<ConstInfo> sema_const_find_in_scope(Ctx: c, string: name, string: scope) {
+    string current = scope;
+    while (current != "") {
+        ConstInfo found = sema_const_find(c, current + "." + name);
+        if (found.ckind != 0) return found;
+        current = sema_parent_namespace(current);
+    };
+    return sema_const_find(c, name);
+};
+
 function<Func> sema_func_find(Ctx: c, string: name) {
     int64 index = 0;
     while (index < c.functionTable.length()) {
-        if (c.functionTable[index].name == name) return c.functionTable[index];
+        if (sema_func_key(c.functionTable[index]) == name) return c.functionTable[index];
         index += 1;
     };
     Func missing;
@@ -171,6 +274,64 @@ function<void> sema_install_mainlib(Ctx: c) {
     fn.params.append(sema_make_param("text", type_string()));
     sema_add_builtin(c, fn);
 
+    fn = sema_make_builtin("str", type_string(), "paper_str");
+    fn.params.append(sema_make_param("value", type_dynamic()));
+    sema_add_builtin(c, fn);
+
+    fn = sema_make_builtin("read_line", type_string(), "paper_read_line");
+    sema_add_builtin(c, fn);
+
+    fn = sema_make_builtin("string_find", type_int64(), "paper_string_find");
+    fn.params.append(sema_make_param("text", type_string()));
+    fn.params.append(sema_make_param("needle", type_string()));
+    sema_add_builtin(c, fn);
+
+    fn = sema_make_builtin("string_contains", type_bool(), "paper_string_contains");
+    fn.params.append(sema_make_param("text", type_string()));
+    fn.params.append(sema_make_param("needle", type_string()));
+    sema_add_builtin(c, fn);
+
+    fn = sema_make_builtin("string_starts_with", type_bool(), "paper_string_starts_with");
+    fn.params.append(sema_make_param("text", type_string()));
+    fn.params.append(sema_make_param("prefix", type_string()));
+    sema_add_builtin(c, fn);
+
+    fn = sema_make_builtin("string_ends_with", type_bool(), "paper_string_ends_with");
+    fn.params.append(sema_make_param("text", type_string()));
+    fn.params.append(sema_make_param("suffix", type_string()));
+    sema_add_builtin(c, fn);
+
+    fn = sema_make_builtin("string_slice", type_string(), "paper_string_slice");
+    fn.params.append(sema_make_param("text", type_string()));
+    fn.params.append(sema_make_param("start", type_int64()));
+    fn.params.append(sema_make_param("end", type_int64()));
+    sema_add_builtin(c, fn);
+
+    fn = sema_make_builtin("string_trim", type_string(), "paper_string_trim");
+    fn.params.append(sema_make_param("text", type_string()));
+    sema_add_builtin(c, fn);
+
+    fn = sema_make_builtin("string_split", type_vector_of(type_string()),
+                           "paper_string_split");
+    fn.params.append(sema_make_param("text", type_string()));
+    fn.params.append(sema_make_param("separator", type_string()));
+    sema_add_builtin(c, fn);
+
+    fn = sema_make_builtin("string_join", type_string(), "paper_string_join");
+    fn.params.append(sema_make_param("parts", type_vector_of(type_string())));
+    fn.params.append(sema_make_param("separator", type_string()));
+    sema_add_builtin(c, fn);
+
+    fn = sema_make_builtin("string_replace", type_string(), "paper_string_replace");
+    fn.params.append(sema_make_param("text", type_string()));
+    fn.params.append(sema_make_param("from", type_string()));
+    fn.params.append(sema_make_param("to", type_string()));
+    sema_add_builtin(c, fn);
+
+    fn = sema_make_builtin("panic", type_void(), "paper_panic");
+    fn.params.append(sema_make_param("message", type_string()));
+    sema_add_builtin(c, fn);
+
     fn = sema_make_builtin("bytes.length", type_int64(), "paper_bytes_length");
     fn.params.append(sema_make_param("handle", type_bytes()));
     sema_add_builtin(c, fn);
@@ -236,6 +397,10 @@ function<void> sema_install_stdfile(Ctx: c) {
     fn.params.append(sema_make_param("length", type_int64()));
     sema_add_builtin(c, fn);
 
+    fn = sema_make_builtin("file.read_all", type_bytes(), "paper_file_read_all");
+    fn.params.append(sema_make_param("handle", type_file()));
+    sema_add_builtin(c, fn);
+
     fn = sema_make_builtin("file.write_bytes", type_file(), "paper_file_write_bytes");
     fn.params.append(sema_make_param("handle", type_file()));
     fn.params.append(sema_make_param("data", type_bytes()));
@@ -259,6 +424,23 @@ function<void> sema_install_sys(Ctx: c) {
 
     fn = sema_make_builtin("sys.env", type_string(), "paper_sys_env");
     fn.params.append(sema_make_param("name", type_string()));
+    sema_add_builtin(c, fn);
+
+    fn = sema_make_builtin("sys.sleep", type_void(), "paper_sys_sleep");
+    fn.params.append(sema_make_param("milliseconds", type_int64()));
+    sema_add_builtin(c, fn);
+
+    fn = sema_make_builtin("sys.exit", type_void(), "paper_sys_exit");
+    fn.params.append(sema_make_param("code", type_int64()));
+    sema_add_builtin(c, fn);
+
+    fn = sema_make_builtin("sys.time", type_int64(), "paper_sys_time");
+    sema_add_builtin(c, fn);
+
+    fn = sema_make_builtin("sys.millis", type_int64(), "paper_sys_millis");
+    sema_add_builtin(c, fn);
+
+    fn = sema_make_builtin("sys.nanos", type_int64(), "paper_sys_nanos");
     sema_add_builtin(c, fn);
 };
 
@@ -378,11 +560,24 @@ function<ConstInfo> sema_eval_const(Ctx: c, Node: expr) {
         return value;
     }
     if (expr.kind == N_VAR) {
-        ConstInfo found = sema_const_find(c, expr.s);
+        ConstInfo found;
+        string activeNamespace = "";
+        if (c.hasCurrentFunction == 1) activeNamespace = c.currentFn.ns;
+        else activeNamespace = c.currentNamespace;
+        found = sema_const_find_in_scope(c, expr.s, activeNamespace);
         if (found.ckind == 0)
             sema_error(c, expr.line, expr.col,
                        "unknown constant '" + expr.s +
                            "' (constants are evaluated in declaration order)");
+        sema_check_private_const(c, found, expr.line, expr.col);
+        return found;
+    }
+    if (expr.kind == N_MEMBER) {
+        string path = sema_const_member_path(expr);
+        ConstInfo found = sema_const_find(c, path);
+        if (found.ckind == 0)
+            sema_error(c, expr.line, expr.col, "unknown constant '" + path + "'");
+        sema_check_private_const(c, found, expr.line, expr.col);
         return found;
     }
     if (expr.kind == N_UNARY) {
@@ -652,6 +847,8 @@ function<void> sema_resolve_constants(Ctx: c) {
     int64 index = 0;
     while (index < c.program.consts.length()) {
         Node decl = c.program.consts[index];
+        string fullName = decl.s;
+        if (decl.ns != "") fullName = decl.ns + "." + decl.s;
         Type typ = decl.declType;
         int allowed = 0;
         if (typ.kind == T_BOOL || typ.kind == T_CHAR || typ.kind == T_INT8 ||
@@ -660,35 +857,41 @@ function<void> sema_resolve_constants(Ctx: c) {
             allowed = 1;
         if (allowed == 0)
             sema_error(c, decl.line, decl.col,
-                       "constant '" + decl.s + "' cannot have type '" +
+                       "constant '" + fullName + "' cannot have type '" +
                            type_name_of(typ) + "'");
-        if (sema_has_seen(seen, decl.s) == 1)
-            sema_error(c, decl.line, decl.col, "duplicate constant '" + decl.s + "'");
-        seen.append(decl.s);
-        if (sema_const_find(c, decl.s).ckind != 0)
+        if (sema_has_seen(seen, fullName) == 1)
+            sema_error(c, decl.line, decl.col, "duplicate constant '" + fullName + "'");
+        seen.append(fullName);
+        if (sema_const_find(c, fullName).ckind != 0)
             sema_error(c, decl.line, decl.col,
-                       "constant '" + decl.s + "' conflicts with an existing constant");
-        if (sema_func_find(c, decl.s).name != "")
+                       "constant '" + fullName + "' conflicts with an existing constant");
+        if (sema_func_find(c, fullName).name != "")
             sema_error(c, decl.line, decl.col,
-                       "constant '" + decl.s + "' conflicts with a function");
+                       "constant '" + fullName + "' conflicts with a function");
         int64 fnIndex = 0;
         while (fnIndex < c.program.functions.length()) {
             Func fn = c.program.functions[fnIndex];
-            if (fn.isMethod == 0 && fn.name == decl.s)
+            if (fn.isMethod == 0 && sema_func_key(fn) == fullName)
                 sema_error(c, decl.line, decl.col,
-                           "constant '" + decl.s + "' conflicts with a function");
+                           "constant '" + fullName + "' conflicts with a function");
             fnIndex += 1;
         };
 
+        string savedNamespace = c.currentNamespace;
+        c.currentNamespace = decl.ns;
         ConstInfo raw = sema_eval_const(c, decl.a);
         ConstInfo converted =
-            sema_convert_const(c, raw, typ, decl.line, decl.col, decl.s);
+            sema_convert_const(c, raw, typ, decl.line, decl.col, fullName);
+        c.currentNamespace = savedNamespace;
+        decl.s = fullName;
         if (typ.kind == T_STRING) decl.s2 = sema_encode_hex(converted.s);
         else if (typ.kind == T_FLOAT64) decl.s2 = u_hex64(u_f64_bits(converted.d));
         else decl.s2 = u_itoa(converted.i);
         c.program.consts[index] = decl;
         ConstInfo stored;
-        stored.name = decl.s;
+        stored.name = fullName;
+        stored.ns = decl.ns;
+        stored.isPrivate = decl.bval;
         stored.typ = typ;
         stored.ckind = converted.ckind;
         stored.i = converted.i;
@@ -697,6 +900,20 @@ function<void> sema_resolve_constants(Ctx: c) {
         c.constants.append(stored);
         index += 1;
     };
+};
+
+function<void> sema_validate_map_key(Ctx: c, Type: typ, int: line, int: col) {
+    int allowed = 0;
+    if (typ.kind == T_BOOL || typ.kind == T_CHAR || typ.kind == T_INT8 ||
+        typ.kind == T_INT16 || typ.kind == T_INT32 || typ.kind == T_INT64 ||
+        typ.kind == T_FLOAT32 || typ.kind == T_FLOAT64 || typ.kind == T_STRING ||
+        typ.kind == T_DYNAMIC)
+        allowed = 1;
+    if (allowed == 0)
+        sema_error(c, line, col,
+                   "Map key type '" + type_name_of(typ) +
+                       "' is not supported; use a bool, char, integer, float, double, " +
+                       "string or dynamic key");
 };
 
 function<void> sema_validate_type_use(Ctx: c, Type: typ, int: line, int: col) {
@@ -716,10 +933,33 @@ function<void> sema_validate_type_use(Ctx: c, Type: typ, int: line, int: col) {
                            "' must occupy 1 to 16 bytes");
         sema_validate_type_use(c, typ.elem, line, col);
     }
+    if (typ.kind == T_MAP) {
+        if (c.hasMaps == 0)
+            sema_error(c, line, col, "type 'Map' requires <IMPORT>Maps<IMPORT>");
+        sema_validate_map_key(c, typ.key, line, col);
+        int keySize = type_size(typ.key);
+        if (keySize < 1 || keySize > 16)
+            sema_error(c, line, col,
+                       "Map key type '" + type_name_of(typ.key) +
+                           "' must occupy 1 to 16 bytes");
+        int valueSize = type_size(typ.elem);
+        if (valueSize < 1 || valueSize > 16)
+            sema_error(c, line, col,
+                       "Map value type '" + type_name_of(typ.elem) +
+                           "' must occupy 1 to 16 bytes");
+        sema_validate_type_use(c, typ.key, line, col);
+        sema_validate_type_use(c, typ.elem, line, col);
+    }
     if (typ.kind == T_POINTER) sema_validate_type_use(c, typ.pointee, line, col);
     if (typ.kind == T_STRUCT) {
-        if (sema_struct_find(c, typ.name).name == "")
+        StructDef info = sema_struct_find(c, typ.name);
+        if (info.name == "")
             sema_error(c, line, col, "unknown type '" + typ.name + "'");
+        if (info.isPrivate == 1 && info.ns != "" &&
+            sema_can_access_private(c, info.ns) == 0)
+            sema_error(c, line, col,
+                       "type '" + typ.name + "' is private to namespace '" +
+                           info.ns + "'");
     }
 };
 
@@ -756,6 +996,11 @@ function<void> sema_layout_struct(Ctx: c, StructDef: info, int: line, int: col) 
             StructDef nested = sema_struct_find(c, typ.name);
             if (nested.name == "")
                 sema_error(c, field.line, field.col, "unknown type '" + typ.name + "'");
+            if (nested.isPrivate == 1 && nested.ns != "" &&
+                sema_namespace_contains(info.ns, nested.ns) == 0)
+                sema_error(c, field.line, field.col,
+                           "field '" + field.name + "' uses private type '" +
+                               typ.name + "' outside its namespace");
             if (nested.isImported == 0)
                 sema_layout_struct(c, nested, field.line, field.col);
         }
@@ -765,6 +1010,7 @@ function<void> sema_layout_struct(Ctx: c, StructDef: info, int: line, int: col) 
         if (typ.kind == T_VECTOR && c.hasVector == 0)
             sema_error(c, field.line, field.col,
                        "type 'Vector' requires <IMPORT>Vector<IMPORT>");
+        if (typ.kind == T_MAP) sema_validate_type_use(c, typ, field.line, field.col);
         field.offset = offset;
         if (typ.kind == T_DYNAMIC) offset += 16;
         else offset += 8;
@@ -859,17 +1105,25 @@ function<void> sema_resolve_field_defaults(Ctx: c) {
     int64 structIndex = 0;
     while (structIndex < c.program.structs.length()) {
         StructDef info = c.program.structs[structIndex];
+        string savedNamespace = c.currentNamespace;
+        c.currentNamespace = info.ns;
         int64 index = 0;
         while (index < info.fields.length()) {
             Field field = info.fields[index];
             if (field.init.kind != 0) {
-                Node resolved = sema_resolve_expr(c, field.init);
-                field.init = sema_coerce(c, resolved, field.typ, 0,
-                                         "default value of field '" + field.name + "'");
+                if (field.init.kind == N_MAPLIT) {
+                    field.init = sema_coerce(c, field.init, field.typ, 0,
+                                             "default value of field '" + field.name + "'");
+                } else {
+                    Node resolved = sema_resolve_expr(c, field.init);
+                    field.init = sema_coerce(c, resolved, field.typ, 0,
+                                             "default value of field '" + field.name + "'");
+                }
                 info.fields[index] = field;
             }
             index += 1;
         };
+        c.currentNamespace = savedNamespace;
         c.program.structs[structIndex] = info;
         structIndex += 1;
     };
@@ -884,21 +1138,22 @@ function<void> sema_register_functions(Ctx: c) {
             continue;
         }
         if (fn.isMethod == 1) {
-            fn.asmName = "paper_m_" + fn.owner + "_" + fn.name;
+            fn.asmName = "paper_m_" + sema_symbol_name(fn.owner) + "_" + fn.name;
             c.program.functions[index] = fn;
             index += 1;
             continue;
         }
-        Func existing = sema_func_find(c, fn.name);
+        string fnKey = sema_func_key(fn);
+        Func existing = sema_func_find(c, fnKey);
         if (existing.name != "") {
-            string message = "duplicate function '" + fn.name + "'";
+            string message = "duplicate function '" + fnKey + "'";
             if (existing.mode == FN_BUILTIN)
                 message = message + " (conflicts with an imported or runtime library function)";
             sema_error(c, fn.line, fn.col, message);
         }
-        if (sema_const_find(c, fn.name).ckind != 0)
+        if (sema_const_find(c, fnKey).ckind != 0)
             sema_error(c, fn.line, fn.col,
-                       "function '" + fn.name + "' conflicts with a constant");
+                       "function '" + fnKey + "' conflicts with a constant");
         if (fn.isC == 1) {
             if (fn.name == "main")
                 sema_error(c, fn.line, fn.col,
@@ -928,15 +1183,32 @@ function<void> sema_register_functions(Ctx: c) {
                                    type_name_of(param.typ) + "'");
                 p += 1;
             };
-            fn.asmName = sema_c_wrapper_name(c.cPrefix, fn.name);
+            if (fn.hasCBody == 1) {
+                int64 bodyIndex = 0;
+                while (bodyIndex < c.functionTable.length()) {
+                    Func other = c.functionTable[bodyIndex];
+                    if (other.isC == 1 && other.hasCBody == 1 &&
+                        other.name == fn.name)
+                        sema_error(c, fn.line, fn.col,
+                                   "duplicate embedded C function body '" + fn.name +
+                                       "' (C names are global; declare it once)");
+                    bodyIndex += 1;
+                };
+            }
+            fn.asmName = sema_c_wrapper_name(c.cPrefix, cffi_wrapper_symbol(fn));
             c.functionTable.append(fn);
             c.program.functions[index] = fn;
             index += 1;
             continue;
         }
-        if (fn.name == "main") fn.asmName = "paper_main";
-        else if (c.runtimeSymbols == 1) fn.asmName = "paper_" + fn.name;
-        else fn.asmName = "paper_fn_" + fn.name;
+        if (fn.name == "main") {
+            if (fn.ns != "")
+                sema_error(c, fn.line, fn.col,
+                           "'main' must be a top-level function, not inside namespace '" +
+                               fn.ns + "'");
+            fn.asmName = "paper_main";
+        } else if (c.runtimeSymbols == 1) fn.asmName = "paper_" + fn.name;
+        else fn.asmName = "paper_fn_" + sema_symbol_name(fnKey);
         c.functionTable.append(fn);
         c.program.functions[index] = fn;
         index += 1;
@@ -988,6 +1260,102 @@ function<void> sema_check_entry_point(Ctx: c) {
     }
 };
 
+function<string> sema_private_type_name(Ctx: c, Type: typ) {
+    if (typ.kind == T_STRUCT) {
+        StructDef info = sema_struct_find(c, typ.name);
+        if (info.isPrivate == 1 && info.ns != "") return typ.name;
+        return "";
+    }
+    if (typ.kind == T_POINTER) return sema_private_type_name(c, typ.pointee);
+    if (typ.kind == T_VECTOR) return sema_private_type_name(c, typ.elem);
+    if (typ.kind == T_MAP) {
+        string keyName = sema_private_type_name(c, typ.key);
+        if (keyName != "") return keyName;
+        return sema_private_type_name(c, typ.elem);
+    }
+    return "";
+};
+
+function<Node> sema_make_func_ref(Ctx: c, Func: fn, int: line, int: col) {
+    if (fn.isPrivate == 1 && fn.ns != "" &&
+        sema_can_access_private(c, fn.ns) == 0)
+        sema_error(c, line, col,
+                   "function '" + sema_func_key(fn) + "' is private to namespace '" +
+                       fn.ns + "'");
+    int refOk = 0;
+    if (fn.params.length() == 0) refOk = 1;
+    if (fn.params.length() == 1 && fn.params[0].typ.kind == T_POINTER &&
+        fn.params[0].typ.pointee.kind == T_VOID)
+        refOk = 1;
+    if (refOk == 0)
+        sema_error(c, line, col,
+                   "function '" + sema_func_key(fn) + "' takes " +
+                       u_itoa(fn.params.length()) +
+                       " parameter(s); only function<void>() or " +
+                       "function<void>(void*) can be used as a value");
+    if (fn.ret.kind != T_VOID)
+        sema_error(c, line, col,
+                   "function '" + sema_func_key(fn) +
+                       "' returns a value; only function<void> can be used as a value");
+    Node ref;
+    ref.kind = N_FUNCADDR;
+    ref.line = line;
+    ref.col = col;
+    ref.fn = fn;
+    ref.typ = type_pointer_to(type_void());
+    return ref;
+};
+
+function<void> sema_check_export_visibility(Ctx: c) {
+    int64 index = 0;
+    while (index < c.program.functions.length()) {
+        Func fn = c.program.functions[index];
+        if (fn.mode != FN_BUILTIN && fn.isC == 0 && fn.isPrivate == 0) {
+            int skip = 0;
+            if (fn.isMethod == 1) {
+                StructDef owner = sema_struct_find(c, fn.owner);
+                if (owner.isPrivate == 1) skip = 1;
+            }
+            if (skip == 0) {
+                string privateType = sema_private_type_name(c, fn.ret);
+                if (privateType != "")
+                    sema_error(c, fn.line, fn.col,
+                               "exported function '" + sema_func_key(fn) +
+                                   "' uses private type '" + privateType + "'");
+                int64 p = 0;
+                while (p < fn.params.length()) {
+                    if (!(fn.isMethod == 1 && p == 0)) {
+                        string paramPrivate = sema_private_type_name(c, fn.params[p].typ);
+                        if (paramPrivate != "")
+                            sema_error(c, fn.line, fn.col,
+                                       "exported function '" + sema_func_key(fn) +
+                                           "' uses private type '" + paramPrivate + "'");
+                    }
+                    p += 1;
+                };
+            }
+        }
+        index += 1;
+    };
+    index = 0;
+    while (index < c.program.structs.length()) {
+        StructDef info = c.program.structs[index];
+        if (info.isImported == 0 && info.isPrivate == 0) {
+            int64 f = 0;
+            while (f < info.fields.length()) {
+                string privateType = sema_private_type_name(c, info.fields[f].typ);
+                if (privateType != "")
+                    sema_error(c, info.fields[f].line, info.fields[f].col,
+                               "exported struct '" + info.name + "' field '" +
+                                   info.fields[f].name + "' uses private type '" +
+                                   privateType + "'");
+                f += 1;
+            };
+        }
+        index += 1;
+    };
+};
+
 function<void> sema_resolve_function(Ctx: c, Func: fn) {
     c.currentFn = fn;
     c.hasCurrentFunction = 1;
@@ -1035,10 +1403,15 @@ function<void> sema_resolve_stmt(Ctx: c, Node: stmt) {
             sema_error(c, stmt.line, stmt.col,
                        "dynamic variable '" + stmt.s + "' needs an initializer");
         if ((stmt.flags & F_HAS_INIT) != 0) {
-            Node init = sema_resolve_expr(c, stmt.a);
-            init = sema_coerce(c, init, stmt.declType, 0,
-                               "initializer of '" + stmt.s + "'");
-            stmt.a = init;
+            if (stmt.a.kind == N_MAPLIT) {
+                stmt.a = sema_coerce(c, stmt.a, stmt.declType, 0,
+                                     "initializer of '" + stmt.s + "'");
+            } else {
+                Node init = sema_resolve_expr(c, stmt.a);
+                init = sema_coerce(c, init, stmt.declType, 0,
+                                   "initializer of '" + stmt.s + "'");
+                stmt.a = init;
+            }
         }
         Var symbol = sema_declare_var(c, stmt.s, stmt.declType, stmt.line, stmt.col);
         stmt.var = symbol;
@@ -1063,6 +1436,58 @@ function<void> sema_resolve_stmt(Ctx: c, Node: stmt) {
         c.loopDepth = c.loopDepth - 1;
         return;
     }
+    if (stmt.kind == N_FOR) {
+        sema_push_scope(c);
+        sema_resolve_stmt(c, stmt.a);
+        Node cond = sema_resolve_expr(c, stmt.b);
+        stmt.b = sema_coerce(c, cond, type_bool(), 0, "for condition");
+        sema_resolve_stmt(c, stmt.c);
+        c.loopDepth = c.loopDepth + 1;
+        sema_resolve_stmt(c, stmt.kids[0]);
+        c.loopDepth = c.loopDepth - 1;
+        sema_pop_scope(c);
+        return;
+    }
+    if (stmt.kind == N_FORIN) {
+        if (stmt.declType.kind == T_VOID)
+            sema_error(c, stmt.line, stmt.col,
+                       "loop variable '" + stmt.s + "' cannot have type void");
+        sema_validate_type_use(c, stmt.declType, stmt.line, stmt.col);
+        Node iterable = sema_resolve_expr(c, stmt.a);
+        stmt.a = iterable;
+        if (iterable.typ.kind == T_VECTOR) {
+            if (type_same(stmt.declType, iterable.typ.elem) == 0)
+                sema_error(c, stmt.line, stmt.col,
+                           "for-in over Vector<" + type_name_of(iterable.typ.elem) +
+                               "> needs a loop variable of type '" +
+                               type_name_of(iterable.typ.elem) + "', got '" +
+                               type_name_of(stmt.declType) + "'");
+            stmt.bval = 0;
+        } else if (iterable.typ.kind == T_MAP) {
+            if (c.hasMaps == 0)
+                sema_error(c, stmt.line, stmt.col,
+                           "Map iteration requires <IMPORT>Maps<IMPORT>");
+            if (type_same(stmt.declType, iterable.typ.key) == 0)
+                sema_error(c, stmt.line, stmt.col,
+                           "for-in over Map<" + type_name_of(iterable.typ.key) +
+                               ",...> needs a key variable of type '" +
+                               type_name_of(iterable.typ.key) + "', got '" +
+                               type_name_of(stmt.declType) + "'");
+            stmt.bval = 1;
+        } else {
+            sema_error(c, stmt.line, stmt.col,
+                       "for-in expects a Vector or a Map, got '" +
+                           type_name_of(iterable.typ) + "'");
+        }
+        sema_push_scope(c);
+        Var symbol = sema_declare_var(c, stmt.s, stmt.declType, stmt.line, stmt.col);
+        stmt.var = symbol;
+        c.loopDepth = c.loopDepth + 1;
+        sema_resolve_stmt(c, stmt.b);
+        c.loopDepth = c.loopDepth - 1;
+        sema_pop_scope(c);
+        return;
+    }
     if (stmt.kind == N_RETURN) {
         if (c.hasCurrentFunction == 0)
             sema_error(c, stmt.line, stmt.col, "'return' outside of a function");
@@ -1081,7 +1506,8 @@ function<void> sema_resolve_stmt(Ctx: c, Node: stmt) {
                            "return type '" + type_name_of(stmt.declType) +
                                "' does not match function return type '" +
                                type_name_of(c.currentFn.ret) + "'");
-            Node value = sema_resolve_expr(c, stmt.a);
+            Node value = stmt.a;
+            if (value.kind != N_MAPLIT) value = sema_resolve_expr(c, stmt.a);
             stmt.a = sema_coerce(c, value, c.currentFn.ret, 0, "return statement");
         }
         return;
@@ -1114,13 +1540,20 @@ function<void> sema_run(Ctx: c) {
     int64 index = 0;
     while (index < c.program.imports.length()) {
         Node decl = c.program.imports[index];
-        if (decl.s == "MainLib") c.hasMainLib = 1;
-        else if (decl.s == "StdFileIO") c.hasStdFile = 1;
-        else if (decl.s == "Rnd_O") c.hasRnd = 1;
-        else if (decl.s == "Sys") c.hasSys = 1;
-        else if (decl.s == "Vector") c.hasVector = 1;
-        else if (decl.s == "assembly") c.hasAssembly = 1;
-        else customImports.append(decl);
+        int builtin = 0;
+        if (decl.s == "MainLib") { c.hasMainLib = 1; builtin = 1; }
+        else if (decl.s == "StdFileIO") { c.hasStdFile = 1; builtin = 1; }
+        else if (decl.s == "Rnd_O") { c.hasRnd = 1; builtin = 1; }
+        else if (decl.s == "Sys") { c.hasSys = 1; builtin = 1; }
+        else if (decl.s == "Vector") { c.hasVector = 1; builtin = 1; }
+        else if (decl.s == "Maps") { c.hasMaps = 1; builtin = 1; }
+        else if (decl.s == "assembly") { c.hasAssembly = 1; builtin = 1; }
+        if (builtin == 1) {
+            if (decl.s2 != "")
+                sema_error(c, decl.line, decl.col,
+                           "built-in library '" + decl.s +
+                               "' cannot be imported with a namespace filter");
+        } else customImports.append(decl);
         index += 1;
     };
     sema_install_builtins(c);
@@ -1134,9 +1567,9 @@ function<void> sema_run(Ctx: c) {
             sema_error(c, decl.line, decl.col,
                        "unknown library '" + decl.s +
                            "' (no Paper library object was loaded)");
-        if (sema_has_seen(installed, decl.s) == 0) {
-            installed.append(decl.s);
-            sema_install_library(c, library, decl.line, decl.col);
+        if (sema_has_seen(installed, decl.s + "|" + decl.s2) == 0) {
+            installed.append(decl.s + "|" + decl.s2);
+            sema_install_library(c, library, decl.line, decl.col, decl.s2);
         }
         index += 1;
     };
@@ -1145,6 +1578,7 @@ function<void> sema_run(Ctx: c) {
     sema_register_functions(c);
     sema_resolve_constants(c);
     sema_resolve_field_defaults(c);
+    if (c.libraryMode == 1) sema_check_export_visibility(c);
     sema_check_entry_point(c);
 
     index = 0;

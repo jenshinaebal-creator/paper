@@ -1,0 +1,16 @@
+<IMPORT>MainLib<IMPORT>
+
+namespace io {
+    <IMPORT>Vector<IMPORT>
+
+    function<int> count(Vector<string>: values) {
+        return int: values.length();
+    };
+}
+
+function<void> main() {
+    Vector<string> values;
+    values.append("a");
+    values.append("b");
+    print(io.count(values));
+};

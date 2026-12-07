@@ -1,0 +1,1 @@
+function 'worker' returns a value; only function<void> can be used as a value

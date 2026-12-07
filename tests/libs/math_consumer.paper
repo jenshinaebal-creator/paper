@@ -2,21 +2,21 @@
 <IMPORT>math<IMPORT>
 
 function<int> main() {
-    print(math_abs(-5));
-    print(math_gcd(48, 18));
-    print(math_lcm(4, 6));
-    print(math_ipow(2, 10));
-    print(math_isqrt(26));
-    print(math_log2(1000));
-    print(math_clamp(15, 0, 10));
-    print(math_is_even(9));
-    print(math_sqrt(2.0));
-    print(math_sqrt(144.0));
-    print(math_floor(-2.5));
-    print(math_ceil(-2.5));
-    print(math_round(2.5));
-    print(math_fmod(10.0, 3.0));
-    print(math_hypot(3.0, 4.0));
-    print(math_deg2rad(180.0));
+    print(math.abs(-5));
+    print(math.gcd(48, 18));
+    print(math.lcm(4, 6));
+    print(math.ipow(2, 10));
+    print(math.isqrt(26));
+    print(math.log2(1000));
+    print(math.clamp(15, 0, 10));
+    print(math.is_even(9));
+    print(math.sqrt(2.0));
+    print(math.sqrt(144.0));
+    print(math.floor(-2.5));
+    print(math.ceil(-2.5));
+    print(math.round(2.5));
+    print(math.fmod(10.0, 3.0));
+    print(math.hypot(3.0, 4.0));
+    print(math.deg2rad(180.0));
     return 0;
 };

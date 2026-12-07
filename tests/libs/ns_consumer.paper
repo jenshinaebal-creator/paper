@@ -1,0 +1,15 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Vector<IMPORT>
+<IMPORT>nslib<IMPORT>
+
+function<void> main() {
+    print(nslib.add_seed(1));
+    print(nslib.SEED);
+    nslib.pair value = nslib.make(2, 3);
+    print(value.total());
+
+    Vector<nslib.pair> items;
+    items.append(value);
+    items.append(nslib.make(1, 1));
+    print(nslib.total(items));
+};

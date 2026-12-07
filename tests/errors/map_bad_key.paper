@@ -1,0 +1,6 @@
+<IMPORT>Maps<IMPORT>
+<IMPORT>Vector<IMPORT>
+
+function<void> main() {
+    Map<Vector<int>,int> m;
+};

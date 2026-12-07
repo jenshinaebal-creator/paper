@@ -1,0 +1,44 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Vector<IMPORT>
+
+function<void> dump(Vector<int>: v) {
+    int i = 0;
+    while (i < v.length()) {
+        print(v[i]);
+        i += 1;
+    };
+};
+
+function<void> main() {
+    Vector<int> v;
+    v.append(1);
+    v.append(3);
+    v.insert(1, 2);
+    dump(v);
+    print(v.length());
+
+    v.insert(0, 0);
+    v.insert(v.length(), 4);
+    dump(v);
+
+    v.remove(0);
+    v.remove(1);
+    dump(v);
+    print(v.length());
+
+    Vector<string> words;
+    words.append("b");
+    words.append("d");
+    words.insert(1, "c");
+    words.insert(0, "a");
+    print(words.length());
+    print(words[0] + words[1] + words[2] + words[3]);
+    words.remove(2);
+    print(words.length());
+
+    Vector<int> empty;
+    empty.insert(0, 9);
+    print(empty[0]);
+    empty.remove(0);
+    print(empty.length());
+};

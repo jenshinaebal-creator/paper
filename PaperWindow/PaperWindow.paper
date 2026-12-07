@@ -42,12 +42,15 @@ __C__function<int64> paper_event_type(void*: buffer) {
     return ((XEvent*)buffer)->type;
 }
 
+// Exported names live in `namespace PaperWindow`: consumers declare
+// `PaperWindow.Window` and `PaperWindow.Mouse`.
+namespace PaperWindow {
 struct Mouse {
     int x;
     int y;
 }
 
-class PaperWindow {
+class Window {
 private void* display = void*: 0;
 private int64 window = 0;
 private int64 screen = 0;
@@ -111,3 +114,4 @@ public function<void> Close() {
     open = false;
 }
 }
+};

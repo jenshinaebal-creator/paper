@@ -5,14 +5,14 @@
 // math.o in /lib/paper (or PAPER_LIBDIR).
 
 function<int> main() {
-    print(math_isqrt(144));
-    print(math_gcd(1071, 462));
+    print(math.isqrt(144));
+    print(math.gcd(1071, 462));
 
-    double root = math_sqrt(2.0);
+    double root = math.sqrt(2.0);
     print(root);
-    print(math_hypot(3.0, 4.0));
+    print(math.hypot(3.0, 4.0));
 
-    print(math_clamp(15, 0, 10));
-    print(math_deg2rad(180.0));
+    print(math.clamp(15, 0, 10));
+    print(math.deg2rad(180.0));
     return 0;
 };

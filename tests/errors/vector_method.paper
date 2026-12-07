@@ -3,6 +3,6 @@
 
 function<int> main() {
     Vector<int> values;
-    values.pop();
+    values.push_back();
     return 0;
 };

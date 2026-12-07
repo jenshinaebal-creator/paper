@@ -1,0 +1,12 @@
+<IMPORT>MainLib<IMPORT>
+
+namespace leak {
+    private struct hidden {
+        int value;
+    }
+
+    function<hidden> expose() {
+        hidden h;
+        return h;
+    };
+}

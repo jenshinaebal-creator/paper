@@ -1,0 +1,10 @@
+// Runs a library function that divides by zero. tests/run.sh checks that the
+// runtime diagnostic points at locationlib.paper, not at this file.
+
+<IMPORT>MainLib<IMPORT>
+<IMPORT>locationlib<IMPORT>
+
+function<void> main() {
+    print("before");
+    print(locationlib_div(10, 0));
+};

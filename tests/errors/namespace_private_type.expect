@@ -1,0 +1,1 @@
+type 'a.hidden' is private to namespace 'a'

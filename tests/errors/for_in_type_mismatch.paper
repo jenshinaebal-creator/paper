@@ -1,0 +1,7 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Vector<IMPORT>
+
+function<void> main() {
+    Vector<int8> values;
+    for (int value in values) { print(value); };
+};

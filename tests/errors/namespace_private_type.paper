@@ -1,0 +1,9 @@
+<IMPORT>MainLib<IMPORT>
+
+namespace a {
+    private struct hidden { int value; }
+}
+
+function<void> main() {
+    a.hidden h;
+};

@@ -1,0 +1,9 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Vector<IMPORT>
+
+function<string> vecstr_round(string: csv) {
+    Vector<string> parts = string_split(csv, ",");
+    parts.insert(parts.length(), "tail");
+    parts.remove(0);
+    return string_join(parts, "|") + ":" + string_replace(csv, ",", ";");
+};

@@ -40,9 +40,12 @@ PAPER_BIN=./paper ./tests/run.sh
 `PAPER_BOOTSTRAP_FORCE=1`, checksummed download; `PAPER_BOOTSTRAP_URL`
 overrides the release base), then a `paper` on `PATH`. `BUILD_DIR` selects the scratch directory and `OUT`
 the output binary. After linking the compiler, the script uses it to compile
-`runtime/MainLib.paper`, `StdFileIO.paper`, `Rnd_O.paper` and `Vector.paper`
-with `--library --runtime-symbols`, merges them with `ld -r`, and writes
-`paper_runtime.o` next to the compiler. That object is the default runtime the
+`runtime/MainLib.paper`, `StdFileIO.paper`, `Rnd_O.paper`, `Vector.paper` and
+`Maps.paper` with `--library --runtime-symbols`, merges them with `ld -r`, and
+writes `paper_runtime.o` next to the compiler. Each runtime module wraps its
+helpers in an internal namespace (`MainLib`, `StdFileIO`, `Rnd_O`,
+`VectorRuntime`, `MapRuntime`); runtime-symbol builds keep flat `paper_<name>`
+symbols. That object is the default runtime the
 driver links into new programs; `--runtime <object>` and `PAPER_RUNTIME`
 override it.
 
@@ -98,7 +101,7 @@ differential harness.
 
 ## Design decisions
 
-* **One generic AST node.** Paper has no sum types and no `for`; a single
+* **One generic AST node.** Paper has no sum types; a single
   `Node` record with a `kind`, literal payloads, child handles, argument vector
   and resolved type covers expressions, statements and top-level records.
   Optional children are zero handles guarded by flags (`F_HAS_RECV`,

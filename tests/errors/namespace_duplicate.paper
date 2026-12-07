@@ -1,0 +1,15 @@
+namespace dup {
+    function<int> f() {
+        return 1;
+    };
+}
+
+namespace dup {
+    function<int> f() {
+        return 2;
+    };
+}
+
+function<int> main() {
+    return dup.f();
+};

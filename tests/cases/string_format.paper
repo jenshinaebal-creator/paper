@@ -1,0 +1,42 @@
+<IMPORT>MainLib<IMPORT>
+
+function<void> main() {
+    int age = 41;
+    print("age: " + age);
+    print(age + " years");
+    print("n=" + 5 + "!");
+    print(1 + 2 + "x");
+    print("sum=" + (3 + 4));
+
+    double pi = 3.141592653589793;
+    print("pi=" + pi);
+    float ratio = 2.5;
+    print("ratio=" + ratio);
+    bool flag = true;
+    print("flag=" + flag);
+    char letter = 'Z';
+    print("letter=" + letter);
+
+    dynamic number = 42;
+    dynamic text = "dynamic";
+    print("number=" + number);
+    print("text=" + text);
+
+    print(str(99));
+    print(str(-7));
+    print(str(1.25));
+    print(str(false));
+    print(str('q'));
+    print(str("already"));
+    print(str(L"wide é"));
+    print(str(u"utf16 é"));
+
+    string composed = "a" + 1 + 'b' + 2.5 + true;
+    print(composed);
+    print(composed + "!");
+
+    string label = "n";
+    label = label + 1;
+    label += 2;
+    print(label);
+};

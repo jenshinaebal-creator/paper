@@ -1,0 +1,8 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Vector<IMPORT>
+
+function<void> main() {
+    Vector<int> nums;
+    nums.append(1);
+    int popped = nums.pop();
+};

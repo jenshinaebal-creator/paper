@@ -1,1 +1,1 @@
-indexing requires a Vector value
+indexing requires a Vector, bytes, Map or a struct with at/set, got 'int64'

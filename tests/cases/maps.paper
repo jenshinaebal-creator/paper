@@ -1,0 +1,93 @@
+<IMPORT>Maps<IMPORT>
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Vector<IMPORT>
+
+struct tally {
+    Map<string,int> counts;
+    int seen = 0;
+}
+
+function<int> score(Map<string,int>: m) {
+    return m["red"] + m["green"] + m["blue"];
+};
+
+function<Map<string,int>> colors() {
+    return {"red": 1, "green": 2};
+};
+
+function<void> main() {
+    Map<string,int> counts = {"Hello": 3, "String": 5};
+    print(counts["Hello"]);
+    print(counts["String"]);
+    print(counts["missing"]);
+    print(counts.length());
+
+    Map<dynamic,float> mixed = {"hello": 5, 1: 2, 2: 3, 3.0: 4};
+    print(mixed.length());
+    print(mixed.find("hello"));
+    print(mixed.find(2));
+    print(mixed.find(3.0));
+    print(mixed.find(99));
+    print(mixed[1]);
+    print(mixed["hello"]);
+
+    counts.set("Extra", 7);
+    counts["Extra"] += 1;
+    print(counts["Extra"]);
+    print(counts.has("Extra"));
+    print(counts.has("nope"));
+    print(counts.get("Hello"));
+    print(counts.find("String"));
+    print(counts.find("nope"));
+
+    Map<int,string> names = {7: "seven", 9: "nine"};
+    print(names[7]);
+    print(names[9]);
+    print(names[8] == "");
+    print(names.length());
+
+    Map<string,int> empty = {};
+    print(empty.length());
+    empty["one"] = 1;
+    print(empty["one"]);
+
+    Map<string,int> built = colors();
+    print(built["red"]);
+    print(built["green"]);
+
+    Map<string,int> rgb = {"red": 1, "green": 2, "blue": 3};
+    print(score(rgb));
+
+    tally t;
+    t.counts["a"] = 4;
+    t.counts["a"] += 1;
+    print(t.counts["a"]);
+    print(t.seen);
+
+    Map<string, Map<int,int>> nested = {"inner": {5: 55}};
+    print(nested["inner"][5]);
+
+    Map<char,int> letters;
+    letters['a'] = 1;
+    letters['b'] = 2;
+    print(letters['a']);
+    print(letters['b']);
+    print(letters.length());
+
+    Map<string,int> bulk;
+    int index = 0;
+    while (index < 300) {
+        bytes key = bytes_from_string("k");
+        key.append_int(index, 10);
+        bulk.set(key.to_string(), index);
+        index += 1;
+    };
+    print(bulk.length());
+    print(bulk["k0"]);
+    print(bulk["k299"]);
+    print(bulk.find("k150"));
+
+    Map<string,int> alias = bulk;
+    alias["k0"] = 42;
+    print(bulk["k0"]);
+};

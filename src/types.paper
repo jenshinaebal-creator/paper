@@ -36,6 +36,14 @@ function<Type> type_vector_of(Type: element) {
     return typ;
 };
 
+function<Type> type_map_of(Type: key, Type: value) {
+    Type typ;
+    typ.kind = T_MAP;
+    typ.key = key;
+    typ.elem = value;
+    return typ;
+};
+
 function<Type> type_struct(Ctx: c, string: name) {
     int64 index = 0;
     while (index < c.structTypes.length()) {
@@ -67,6 +75,7 @@ function<int> type_size(Type: typ) {
     if (typ.kind == T_FILE) return 8;
     if (typ.kind == T_BYTES) return 8;
     if (typ.kind == T_VECTOR) return 8;
+    if (typ.kind == T_MAP) return 8;
     if (typ.kind == T_STRUCT) return 8;
     return 0;
 };
@@ -119,6 +128,8 @@ function<string> type_name_of(Type: typ) {
     if (typ.kind == T_BYTES) return "bytes";
     if (typ.kind == T_POINTER) return type_name_of(typ.pointee) + "*";
     if (typ.kind == T_VECTOR) return "Vector<" + type_name_of(typ.elem) + ">";
+    if (typ.kind == T_MAP)
+        return "Map<" + type_name_of(typ.key) + "," + type_name_of(typ.elem) + ">";
     if (typ.kind == T_STRUCT) return typ.name;
     return "<none>";
 };
@@ -127,6 +138,10 @@ function<int> type_same(Type: a, Type: b) {
     if (a.kind != b.kind) return 0;
     if (a.kind == T_POINTER) return type_same(a.pointee, b.pointee);
     if (a.kind == T_VECTOR) return type_same(a.elem, b.elem);
+    if (a.kind == T_MAP) {
+        if (type_same(a.key, b.key) == 0) return 0;
+        return type_same(a.elem, b.elem);
+    }
     if (a.kind == T_STRUCT) return a.name == b.name;
     return 1;
 };
@@ -141,6 +156,25 @@ function<Type> type_parse_name(Ctx: c, string: name) {
         if (u_starts_with_at(data, 0, "Vector<") == 1 && u_byte(data, length - 1) == 62) {
             Type element = type_parse_name(c, u_slice(data, 7, length - 1));
             return type_vector_of(element);
+        }
+        if (u_starts_with_at(data, 0, "Map<") == 1 && u_byte(data, length - 1) == 62) {
+            int64 depth = 0;
+            int64 split = -1;
+            int64 index = 4;
+            while (index < length - 1) {
+                int ch = u_byte(data, index);
+                if (ch == 60) depth += 1;
+                else if (ch == 62) depth -= 1;
+                else if (ch == 44 && depth == 0) {
+                    split = index;
+                    break;
+                }
+                index += 1;
+            };
+            if (split < 0) return type_void();
+            Type key = type_parse_name(c, u_slice(data, 4, split));
+            Type value = type_parse_name(c, u_slice(data, split + 1, length - 1));
+            return type_map_of(key, value);
         }
     }
     if (name == "void") return type_void();

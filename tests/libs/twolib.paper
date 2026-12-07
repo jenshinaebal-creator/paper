@@ -1,0 +1,19 @@
+<IMPORT>MainLib<IMPORT>
+
+namespace one {
+    const int64 TAG = 7;
+
+    private function<int> hidden() {
+        return 9;
+    };
+
+    function<int> value() {
+        return 1;
+    };
+}
+
+namespace two {
+    function<int> value() {
+        return 2;
+    };
+}

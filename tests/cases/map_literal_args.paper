@@ -1,0 +1,41 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Vector<IMPORT>
+<IMPORT>Maps<IMPORT>
+
+function<int> total(Map<string,int>: m) {
+    return m["a"] + m["b"];
+};
+
+function<void> add(Map<string,int>: m, string: key, int: value) {
+    m[key] = value;
+};
+
+class bag {
+public Map<string,int> data;
+
+public function<void> put(Map<string,int>: update) {
+    data["set"] = update["x"];
+}
+}
+
+function<void> main() {
+    print(total({"a": 2, "b": 3}));
+
+    Map<string,int> counts;
+    add(counts, "z", 9);
+    print(counts["z"]);
+
+    Map<string, Map<int,int>> nested;
+    nested["inner"] = {1: 10, 2: 20};
+    print(nested["inner"][2]);
+    nested.set("other", {3: 30});
+    print(nested["other"][3]);
+
+    Vector<Map<string,int>> boxes;
+    boxes.append({"k": 7});
+    print(boxes[0]["k"]);
+
+    bag b;
+    b.put({"x": 5});
+    print(b.data["set"]);
+};

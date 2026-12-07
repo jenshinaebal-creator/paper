@@ -1,0 +1,27 @@
+<IMPORT>MainLib<IMPORT>
+
+function<void> worker() {
+    print("worker");
+};
+
+namespace nested {
+    function<void> entry() {
+        print("nested");
+    };
+
+    function<bool> hasEntry() {
+        void* entry = entry;
+        return entry != void*: 0;
+    };
+}
+
+function<void> main() {
+    void* first = worker;
+    void* second = worker;
+    print(first == void*: 0);
+    print(first == second);
+    print(worker == first);
+    void* namespaced = nested.entry;
+    print(namespaced == void*: 0);
+    print(nested.hasEntry());
+};

@@ -1,0 +1,40 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Vector<IMPORT>
+<IMPORT>Maps<IMPORT>
+<IMPORT>Sys<IMPORT>
+
+// Word frequency from stdin: read_line + string_split + Map counts, then print
+// the words in reverse first-seen order with formatted counts.
+function<string> clean(string: word) {
+    return string_replace(string_trim(word), ".", "");
+};
+
+function<void> main() {
+    Map<string,int> counts;
+    Vector<string> order;
+    int64 started = sys.time();
+    while (true) {
+        string line = read_line();
+        if (line == "") break;
+        Vector<string> words = string_split(line, " ");
+        int i = 0;
+        while (i < words.length()) {
+            string word = clean(words[i]);
+            if (word != "") {
+                if (!counts.has(word)) order.append(word);
+                counts[word] += 1;
+            }
+            i += 1;
+        };
+    };
+    if (order.length() == 0) panic("no words");
+    order.reverse();
+    int i = 0;
+    while (i < order.length()) {
+        string word = order[i];
+        print(word + "=" + counts[word]);
+        i += 1;
+    };
+    print("unique=" + order.length());
+    print("elapsed=" + (sys.time() - started));
+};

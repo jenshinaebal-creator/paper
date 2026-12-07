@@ -24,6 +24,10 @@ function<string> sema_c_type_name(Type: typ) {
     return "void";
 };
 
+function<string> cffi_wrapper_symbol(Func: fn) {
+    return sema_symbol_name(sema_func_key(fn));
+};
+
 function<string> sema_c_wrapper_name(string: prefix, string: name) {
     if (prefix == "") return "paper_cwrap_" + name;
     return "paper_cwrap_" + prefix + "_" + name;
@@ -184,7 +188,7 @@ function<string> cffi_build(Ctx: c, string: prefix, int: publicBodies) {
         if (fn.isC == 1) {
             string returnType = "long long";
             if (fn.ret.kind == T_VOID) returnType = "void";
-            cffi_add(out, returnType + " " + sema_c_wrapper_name(prefix, fn.name) + "(" +
+            cffi_add(out, returnType + " " + sema_c_wrapper_name(prefix, cffi_wrapper_symbol(fn)) + "(" +
                               cffi_wrapper_parameters(fn) + ") {\n");
             string call = cffi_call_expression(fn);
             if (fn.ret.kind == T_VOID) {

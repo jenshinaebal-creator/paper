@@ -1,0 +1,349 @@
+<IMPORT>assembly<IMPORT>
+
+// Paper-hosted Map<K,V>. A handle points at a 64-byte header:
+//   [0]  count
+//   [8]  key size (bytes)
+//   [16] value size (bytes)
+//   [24] key kind (0 raw bytes, 1 string, 2 dynamic)
+//   [32] entries pointer (insertion order)
+//   [40] entry capacity
+//   [48] index pointer (open addressing, slot stores entry index + 1)
+//   [56] index capacity (power of two)
+//
+// An entry is keySize + valueSize raw bytes: key first, then value. The index
+// table never moves entries; `find` returns the insertion-order entry index.
+// Hashing is FNV-1a over the key bytes, with string keys hashed by content and
+// dynamic keys hashed by tag plus payload (string payloads by content).
+
+namespace MapRuntime {
+function<int64> map_load8(string*: pointer, int64: offset) {
+    inline__asm__(mov rax, qword ptr [rdi+rsi]
+                  leave
+                  ret);
+};
+
+function<void> map_store8(string*: pointer, int64: offset, int64: value) {
+    inline__asm__(mov qword ptr [rdi+rsi], rdx
+                  leave
+                  ret);
+};
+
+function<int64> map_load1(string*: pointer, int64: offset) {
+    inline__asm__(movzx eax, byte ptr [rdi+rsi]
+                  leave
+                  ret);
+};
+
+function<void> map_store1(string*: pointer, int64: offset, int64: value) {
+    inline__asm__(mov byte ptr [rdi+rsi], dl
+                  leave
+                  ret);
+};
+
+function<void> map_copy(string*: destination, string*: source, int64: count) {
+    inline__asm__(mov rcx, rdx
+                  rep movsb
+                  leave
+                  ret);
+};
+
+function<void> map_zero(string*: destination, int64: count) {
+    inline__asm__(mov rcx, rsi
+                  xor eax, eax
+                  rep stosb
+                  leave
+                  ret);
+};
+
+function<void> map_fail(string: message) {
+    inline__asm__(call paper_rt_fail
+                  leave
+                  ret);
+};
+
+function<int64> map_alloc(int64: size) {
+    inline__asm__(call paper_rt_alloc
+                  leave
+                  ret);
+};
+
+function<int64> map_zero_value() {
+    inline__asm__(lea rax, [rip+map_zero_value_buf]
+                  leave
+                  ret
+                  .comm map_zero_value_buf,16,16);
+};
+
+function<int64> map_empty_string_ptr() {
+    inline__asm__(lea rax, [rip+map_empty_string_lit]
+                  leave
+                  ret
+                  map_empty_string_lit:
+                  .byte 0);
+};
+
+// Missing keys read as the zero value of the declared value type: an empty
+// string for string values, int 0 for dynamic values, zeroed bytes otherwise.
+function<string*> map_empty_value(int64: valueKind) {
+    int64 pointer = map_zero_value();
+    int64 emptyString = 0;
+    if (valueKind == 1) emptyString = map_empty_string_ptr();
+    map_store8(string*: pointer, 0, 0);
+    map_store8(string*: pointer, 8, 0);
+    if (valueKind == 1) map_store8(string*: pointer, 0, emptyString);
+    if (valueKind == 2) map_store8(string*: pointer, 0, 2);
+    return string*: pointer;
+};
+
+function<int64> map_entry_size(int64: handle) {
+    return map_load8(string*: handle, 8) + map_load8(string*: handle, 16);
+};
+
+// ---------------------------------------------------------------------------
+// Hashing and key equality.
+// ---------------------------------------------------------------------------
+
+function<int64> map_hash_string(int64: pointer) {
+    if (pointer == 0) map_fail("Map: null string key");
+    int64 hash = -3750763034362895579;
+    int64 index = 0;
+    while (true) {
+        if (index > 16777216) map_fail("Map: string key is too long");
+        int byte = map_load1(string*: pointer, index);
+        if (byte == 0) break;
+        hash = hash ^ byte;
+        hash = hash * 1099511628211;
+        index += 1;
+    };
+    return hash;
+};
+
+function<int64> map_hash_bytes(string*: pointer, int64: count) {
+    int64 hash = -3750763034362895579;
+    int64 index = 0;
+    while (index < count) {
+        hash = hash ^ map_load1(pointer, index);
+        hash = hash * 1099511628211;
+        index += 1;
+    };
+    return hash;
+};
+
+function<int64> map_hash(int64: handle, string*: key) {
+    int64 kind = map_load8(string*: handle, 24);
+    if (kind == 1) return map_hash_string(map_load8(key, 0));
+    if (kind == 2) {
+        int64 tag = map_load8(key, 0);
+        if (tag == 4) {
+            int64 hash = map_hash_string(map_load8(key, 8));
+            return hash ^ (tag * 1099511628211);
+        }
+        return map_hash_bytes(key, 16);
+    }
+    return map_hash_bytes(key, map_load8(string*: handle, 8));
+};
+
+function<int> map_string_equal(int64: a, int64: b) {
+    if (a == b) return 1;
+    if (a == 0 || b == 0) return 0;
+    int64 index = 0;
+    while (true) {
+        if (index > 16777216) map_fail("Map: string key is too long");
+        int left = map_load1(string*: a, index);
+        int right = map_load1(string*: b, index);
+        if (left != right) return 0;
+        if (left == 0) return 1;
+        index += 1;
+    };
+    return 1;
+};
+
+function<int> map_bytes_equal(string*: a, string*: b, int64: count) {
+    int64 index = 0;
+    while (index < count) {
+        if (map_load1(a, index) != map_load1(b, index)) return 0;
+        index += 1;
+    };
+    return 1;
+};
+
+function<int> map_key_equal(int64: handle, string*: a, string*: b) {
+    int64 kind = map_load8(string*: handle, 24);
+    if (kind == 1) return map_string_equal(map_load8(a, 0), map_load8(b, 0));
+    if (kind == 2) {
+        if (map_load8(a, 0) != map_load8(b, 0)) return 0;
+        if (map_load8(a, 0) == 4)
+            return map_string_equal(map_load8(a, 8), map_load8(b, 8));
+        return map_bytes_equal(a, b, 16);
+    }
+    return map_bytes_equal(a, b, map_load8(string*: handle, 8));
+};
+
+// ---------------------------------------------------------------------------
+// Storage growth.
+// ---------------------------------------------------------------------------
+
+function<int64> map_grow_entries(int64: handle) {
+    int64 capacity = map_load8(string*: handle, 40);
+    int64 grown = capacity;
+    if (grown <= 0) grown = 8;
+    while (grown <= capacity) grown = grown * 2;
+    int64 entrySize = map_entry_size(handle);
+    if (grown > 67108864 / entrySize) map_fail("Map is too large");
+    int64 count = map_load8(string*: handle, 0);
+    int64 entries = map_load8(string*: handle, 32);
+    int64 newEntries = map_alloc(grown * entrySize);
+    if (count > 0) map_copy(string*: newEntries, string*: entries, count * entrySize);
+    map_store8(string*: handle, 32, newEntries);
+    map_store8(string*: handle, 40, grown);
+    return newEntries;
+};
+
+function<int64> map_reindex_slot(int64: handle, string*: key, int64: indexCap) {
+    int64 index = map_load8(string*: handle, 48);
+    int64 mask = indexCap - 1;
+    int64 slot = map_hash(handle, key) & mask;
+    while (true) {
+        if (map_load8(string*: index, slot * 8) == 0) return slot;
+        slot = (slot + 1) & mask;
+    };
+    return slot;
+};
+
+function<void> map_grow_index(int64: handle) {
+    int64 capacity = map_load8(string*: handle, 56);
+    int64 grown = capacity * 2;
+    if (grown > 67108864) map_fail("Map is too large");
+    int64 index = map_alloc(grown * 8);
+    map_store8(string*: handle, 48, index);
+    map_store8(string*: handle, 56, grown);
+    int64 entrySize = map_entry_size(handle);
+    int64 entries = map_load8(string*: handle, 32);
+    int64 count = map_load8(string*: handle, 0);
+    int64 entry = 0;
+    while (entry < count) {
+        int64 key = entries + entry * entrySize;
+        int64 slot = map_reindex_slot(handle, string*: key, grown);
+        map_store8(string*: index, slot * 8, entry + 1);
+        entry += 1;
+    };
+};
+
+// ---------------------------------------------------------------------------
+// Public runtime API.
+// ---------------------------------------------------------------------------
+
+function<int64> map_create(int64: keySize, int64: valueSize, int64: keyKind) {
+    if (keySize < 1 || keySize > 16)
+        map_fail("Map: key size must be between 1 and 16 bytes");
+    if (valueSize < 1 || valueSize > 16)
+        map_fail("Map: value size must be between 1 and 16 bytes");
+    int64 handle = map_alloc(64);
+    int64 index = map_alloc(16 * 8);
+    map_store8(string*: handle, 0, 0);
+    map_store8(string*: handle, 8, keySize);
+    map_store8(string*: handle, 16, valueSize);
+    map_store8(string*: handle, 24, keyKind);
+    map_store8(string*: handle, 32, 0);
+    map_store8(string*: handle, 40, 0);
+    map_store8(string*: handle, 48, index);
+    map_store8(string*: handle, 56, 16);
+    return handle;
+};
+
+function<int64> map_lookup(int64: handle, string*: key) {
+    int64 index = map_load8(string*: handle, 48);
+    int64 indexCap = map_load8(string*: handle, 56);
+    int64 mask = indexCap - 1;
+    int64 slot = map_hash(handle, key) & mask;
+    int64 entrySize = map_entry_size(handle);
+    int64 entries = map_load8(string*: handle, 32);
+    int64 probes = 0;
+    while (true) {
+        int64 raw = map_load8(string*: index, slot * 8);
+        if (raw == 0) return -1;
+        int64 entry = raw - 1;
+        if (map_key_equal(handle, string*: (entries + entry * entrySize), key) == 1)
+            return entry;
+        slot = (slot + 1) & mask;
+        probes += 1;
+        if (probes > indexCap) return -1;
+    };
+    return -1;
+};
+
+function<int64> map_insert(int64: handle, string*: key) {
+    int64 count = map_load8(string*: handle, 0);
+    int64 indexCap = map_load8(string*: handle, 56);
+    if ((count + 1) * 8 >= indexCap * 6) map_grow_index(handle);
+    if (count + 1 > map_load8(string*: handle, 40)) map_grow_entries(handle);
+
+    int64 entrySize = map_entry_size(handle);
+    int64 entries = map_load8(string*: handle, 32);
+    int64 destination = entries + count * entrySize;
+    map_copy(string*: destination, key, map_load8(string*: handle, 8));
+    map_zero(string*: (destination + map_load8(string*: handle, 8)),
+             map_load8(string*: handle, 16));
+    map_store8(string*: handle, 0, count + 1);
+
+    int64 index = map_load8(string*: handle, 48);
+    int64 mask = map_load8(string*: handle, 56) - 1;
+    int64 slot = map_hash(handle, key) & mask;
+    while (map_load8(string*: index, slot * 8) != 0) slot = (slot + 1) & mask;
+    map_store8(string*: index, slot * 8, count + 1);
+    return count;
+};
+
+function<int64> map_set(int64: handle, string*: key, string*: value) {
+    if (handle == 0) map_fail("Map: null handle");
+    if (int64: key == 0) map_fail("Map: null key");
+    if (int64: value == 0) map_fail("Map: null value");
+    int64 entry = map_lookup(handle, key);
+    if (entry < 0) entry = map_insert(handle, key);
+    int64 entrySize = map_entry_size(handle);
+    int64 entries = map_load8(string*: handle, 32);
+    int64 destination = entries + entry * entrySize + map_load8(string*: handle, 8);
+    map_copy(string*: destination, value, map_load8(string*: handle, 16));
+    return handle;
+};
+
+function<string*> map_value(int64: handle, string*: key, int64: valueKind) {
+    if (handle == 0) map_fail("Map: null handle");
+    if (int64: key == 0) map_fail("Map: null key");
+    int64 entry = map_lookup(handle, key);
+    if (entry < 0) return map_empty_value(valueKind);
+    int64 entrySize = map_entry_size(handle);
+    int64 entries = map_load8(string*: handle, 32);
+    return string*: (entries + entry * entrySize + map_load8(string*: handle, 8));
+};
+
+function<int64> map_find(int64: handle, string*: key) {
+    if (handle == 0) map_fail("Map: null handle");
+    if (int64: key == 0) map_fail("Map: null key");
+    return map_lookup(handle, key);
+};
+
+function<int> map_has(int64: handle, string*: key) {
+    if (handle == 0) map_fail("Map: null handle");
+    if (int64: key == 0) map_fail("Map: null key");
+    if (map_lookup(handle, key) < 0) return false;
+    return true;
+};
+
+function<int64> map_length(int64: handle) {
+    if (handle == 0) return 0;
+    return map_load8(string*: handle, 0);
+};
+
+// Iteration support: returns a pointer to the key bytes of the entry at
+// `index` in insertion order. Keys are stored inline at the start of each
+// entry, so the caller copies keySize bytes into its loop variable.
+function<int64> map_key_at(int64: handle, int64: index) {
+    if (handle == 0) map_fail("Map: null handle");
+    int64 count = map_load8(string*: handle, 0);
+    if (index < 0 || index >= count) map_fail("Map: iteration index out of range");
+    int64 entrySize = map_entry_size(handle);
+    int64 entries = map_load8(string*: handle, 32);
+    return entries + index * entrySize;
+};
+};

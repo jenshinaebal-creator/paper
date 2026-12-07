@@ -55,6 +55,45 @@ function<void> expect_statement_end(Ctx: c, string: what) {
                 "expected ';' after " + what + ", got " + tok_description(token));
 };
 
+function<int> parse_qualified_path_len(Ctx: c) {
+    if (tok_peek(c, 0).kind != K_IDENT) return 0;
+    int length = 1;
+    int64 offset = 1;
+    while (tok_peek(c, offset).kind == K_DOT && tok_peek(c, offset + 1).kind == K_IDENT) {
+        length += 1;
+        offset += 2;
+    };
+    return length;
+};
+
+function<string> parse_qualified_path_text(Ctx: c, int: length) {
+    string text = tok_peek(c, 0).text;
+    int64 offset = 2;
+    int index = 1;
+    while (index < length) {
+        text = text + "." + tok_peek(c, offset).text;
+        offset += 2;
+        index += 1;
+    };
+    return text;
+};
+
+function<bool> parse_qualified_var_ahead(Ctx: c) {
+    int length = parse_qualified_path_len(c);
+    if (length < 2) return false;
+    int64 offset = length * 2 - 1;
+    while (tok_peek(c, offset).kind == K_STAR) offset += 1;
+    return tok_peek(c, offset).kind == K_IDENT;
+};
+
+function<bool> parse_qualified_cast_ahead(Ctx: c) {
+    int length = parse_qualified_path_len(c);
+    if (length < 2) return false;
+    int64 offset = length * 2 - 1;
+    while (tok_peek(c, offset).kind == K_STAR) offset += 1;
+    return tok_peek(c, offset).kind == K_COLON;
+};
+
 function<bool> parse_is_type_word(string: word) {
     if (word == "void") return true;
     if (word == "bool") return true;
@@ -73,6 +112,7 @@ function<bool> parse_is_type_word(string: word) {
     if (word == "file") return true;
     if (word == "bytes") return true;
     if (word == "Vector") return true;
+    if (word == "Map") return true;
     return false;
 };
 
@@ -85,9 +125,51 @@ function<bool> parse_has_struct_name(Ctx: c, string: word) {
     return false;
 };
 
+function<bool> parse_has_dot(string: word) {
+    bytes data = bytes_from_string(word);
+    int64 index = 0;
+    while (index < data.length()) {
+        if (u_byte(data, index) == 46) return true;
+        index += 1;
+    };
+    return false;
+};
+
+function<string> parse_parent_namespace(string: name) {
+    bytes data = bytes_from_string(name);
+    int64 index = data.length() - 1;
+    while (index >= 0) {
+        if (u_byte(data, index) == 46)
+            return u_slice(data, 0, index);
+        index -= 1;
+    };
+    return "";
+};
+
+function<string> parse_struct_name_in_scope(Ctx: c, string: word) {
+    if (parse_has_dot(word) == 1) {
+        if (parse_has_struct_name(c, word) == 1) return word;
+        return "";
+    }
+    string scope = c.currentNamespace;
+    while (scope != "") {
+        string candidate = scope + "." + word;
+        if (parse_has_struct_name(c, candidate) == 1) return candidate;
+        scope = parse_parent_namespace(scope);
+    };
+    if (parse_has_struct_name(c, word) == 1) return word;
+    return "";
+};
+
 function<bool> parse_is_type_name(Ctx: c, string: word) {
     if (parse_is_type_word(word) == 1) return true;
-    return parse_has_struct_name(c, word);
+    if (parse_struct_name_in_scope(c, word) != "") return true;
+    int length = parse_qualified_path_len(c);
+    if (length >= 2) {
+        string qualified = parse_qualified_path_text(c, length);
+        if (parse_has_struct_name(c, qualified) == 1) return true;
+    }
+    return false;
 };
 
 function<Type> parse_type_from_word(Ctx: c, string: word) {
@@ -106,6 +188,8 @@ function<Type> parse_type_from_word(Ctx: c, string: word) {
     if (word == "dynamic") return type_dynamic();
     if (word == "file") return type_file();
     if (word == "bytes") return type_bytes();
+    string resolved = parse_struct_name_in_scope(c, word);
+    if (resolved != "") return type_struct(c, resolved);
     return type_struct(c, word);
 };
 
@@ -126,16 +210,32 @@ function<void> expect_type_close(Ctx: c) {
 
 function<Type> parse_type(Ctx: c) {
     Token word = tok_expect(c, K_IDENT, "a type name");
+    string typeWord = word.text;
+    while (tok_match(c, K_DOT) == 1) {
+        Token part = tok_expect(c, K_IDENT, "a name after '.' in a qualified type");
+        typeWord = typeWord + "." + part.text;
+    };
     Type result;
-    if (word.text == "Vector") {
+    if (typeWord == "Vector") {
         tok_expect(c, K_LT, "'<' after 'Vector'");
         Type element = parse_type(c);
         if (element.kind == T_VOID)
             parse_error(c, word, "'Vector' element type cannot be void");
         expect_type_close(c);
         result = type_vector_of(element);
+    } else if (typeWord == "Map") {
+        tok_expect(c, K_LT, "'<' after 'Map'");
+        Type key = parse_type(c);
+        if (key.kind == T_VOID)
+            parse_error(c, word, "'Map' key type cannot be void");
+        tok_expect(c, K_COMMA, "',' between Map key and value types");
+        Type value = parse_type(c);
+        if (value.kind == T_VOID)
+            parse_error(c, word, "'Map' value type cannot be void");
+        expect_type_close(c);
+        result = type_map_of(key, value);
     } else {
-        result = parse_type_from_word(c, word.text);
+        result = parse_type_from_word(c, typeWord);
     }
     while (tok_match(c, K_STAR) == 1) result = type_pointer_to(result);
     return result;
@@ -155,10 +255,17 @@ function<bool> parse_looks_like_cast(Ctx: c) {
 function<void> parse_import(Ctx: c) {
     tok_expect(c, K_IMPORTTAG, "'<IMPORT>'");
     Token name = tok_expect(c, K_IDENT, "a library name");
+    string filter = "";
+    while (tok_match(c, K_DOT) == 1) {
+        Token part = tok_expect(c, K_IDENT, "a namespace name after '.'");
+        if (filter == "") filter = part.text;
+        else filter = filter + "." + part.text;
+    }
     tok_expect(c, K_IMPORTTAG, "'<IMPORT>'");
     Node decl;
     decl.kind = N_IMPORT;
     decl.s = name.text;
+    decl.s2 = filter;
     decl.line = name.line;
     decl.col = name.col;
     c.program.imports.append(decl);
@@ -190,6 +297,8 @@ function<Node> parse_const(Ctx: c) {
     decl.kind = N_CONST;
     decl.line = start.line;
     decl.col = start.col;
+    decl.ns = c.currentNamespace;
+    decl.bval = c.namespacePrivate;
     decl.declType = parse_type(c);
     Token name = tok_expect(c, K_IDENT, "a constant name");
     decl.s = name.text;
@@ -222,6 +331,8 @@ function<Func> parse_function(Ctx: c) {
     tok_expect(c, K_LPAREN, "'(' after function name");
     Func fn;
     fn.name = name.text;
+    fn.ns = c.currentNamespace;
+    fn.isPrivate = c.namespacePrivate;
     fn.ret = ret;
     fn.line = start.line;
     fn.col = start.col;
@@ -241,6 +352,8 @@ function<Func> parse_c_function(Ctx: c) {
     tok_expect(c, K_LPAREN, "'(' after C function name");
     Func fn;
     fn.name = name.text;
+    fn.ns = c.currentNamespace;
+    fn.isPrivate = c.namespacePrivate;
     fn.ret = ret;
     fn.line = start.line;
     fn.col = start.col;
@@ -269,7 +382,11 @@ function<void> parse_struct(Ctx: c, int: isClass) {
 
     StructDef info;
     info.name = name.text;
+    if (c.currentNamespace != "")
+        info.name = c.currentNamespace + "." + name.text;
+    info.ns = c.currentNamespace;
     info.isClass = isClass;
+    info.isPrivate = c.namespacePrivate;
     info.line = start.line;
     info.col = start.col;
 
@@ -328,15 +445,63 @@ function<void> parse_struct(Ctx: c, int: isClass) {
     if (parse_has_struct_name(c, info.name) == 0) c.structNames.append(info.name);
 };
 
+function<Vector<string>> parse_pop_string(Vector<string>: values) {
+    Vector<string> result;
+    int64 index = 0;
+    while (index + 1 < values.length()) {
+        result.append(values[index]);
+        index += 1;
+    };
+    return result;
+};
+
+function<Vector<int>> parse_pop_int(Vector<int>: values) {
+    Vector<int> result;
+    int64 index = 0;
+    while (index + 1 < values.length()) {
+        result.append(values[index]);
+        index += 1;
+    };
+    return result;
+};
+
 function<void> parse_scan_type_names(Ctx: c) {
     int64 index = 0;
     int64 size = c.tokens.length();
+    int depth = 0;
+    Vector<string> namespaceNames;
+    Vector<int> namespaceDepths;
     while (index + 1 < size) {
         Token token = c.tokens[index];
+        if (token.kind == K_IDENT && token.text == "namespace" && index + 2 < size) {
+            Token name = c.tokens[index + 1];
+            Token open = c.tokens[index + 2];
+            if (name.kind == K_IDENT && open.kind == K_LBRACE) {
+                string qualified = name.text;
+                if (namespaceNames.length() > 0)
+                    qualified = namespaceNames[namespaceNames.length() - 1] + "." + name.text;
+                namespaceNames.append(qualified);
+                namespaceDepths.append(depth + 1);
+            }
+        }
+        if (token.kind == K_LBRACE) depth += 1;
+        if (token.kind == K_RBRACE) {
+            depth -= 1;
+            while (namespaceDepths.length() > 0 &&
+                   depth < namespaceDepths[namespaceDepths.length() - 1]) {
+                namespaceNames = parse_pop_string(namespaceNames);
+                namespaceDepths = parse_pop_int(namespaceDepths);
+            }
+        }
         if (token.kind == K_IDENT && (token.text == "struct" || token.text == "class")) {
             Token next = c.tokens[index + 1];
-            if (next.kind == K_IDENT && parse_has_struct_name(c, next.text) == 0)
-                c.structNames.append(next.text);
+            if (next.kind == K_IDENT) {
+                string qualified = next.text;
+                if (namespaceNames.length() > 0)
+                    qualified = namespaceNames[namespaceNames.length() - 1] + "." + next.text;
+                if (parse_has_struct_name(c, qualified) == 0)
+                    c.structNames.append(qualified);
+            }
         }
         index += 1;
     };
@@ -409,14 +574,102 @@ function<Node> parse_while(Ctx: c) {
     return node;
 };
 
+function<Node> parse_for_step(Ctx: c) {
+    Node step;
+    step.kind = N_BLOCK;
+    step.line = tok_peek(c, 0).line;
+    step.col = tok_peek(c, 0).col;
+    if (tok_check(c, K_RPAREN) == 1) return step;
+    Node expr = parse_expression(c);
+    step.kind = N_EXPRSTMT;
+    step.a = expr;
+    return step;
+};
+
+function<Node> parse_for(Ctx: c) {
+    Token start = tok_advance(c);
+    tok_expect(c, K_LPAREN, "'(' after 'for'");
+    Node node;
+    node.line = start.line;
+    node.col = start.col;
+
+    if (tok_check(c, K_SEMI) == 1) {
+        tok_advance(c);
+        node.kind = N_FOR;
+        Node emptyInit;
+        emptyInit.kind = N_BLOCK;
+        emptyInit.line = start.line;
+        emptyInit.col = start.col;
+        node.a = emptyInit;
+        node.b = parse_expression(c);
+        tok_expect(c, K_SEMI, "';' after the for condition");
+        node.c = parse_for_step(c);
+        tok_expect(c, K_RPAREN, "')' after the for clauses");
+        node.kids.append(parse_statement(c));
+        return node;
+    }
+
+    if (tok_check(c, K_IDENT) == 1 &&
+        (parse_is_type_name(c, tok_peek(c, 0).text) == 1 ||
+         parse_qualified_var_ahead(c) == 1)) {
+        Type declared = parse_type(c);
+        tok_match(c, K_COLON);
+        Token name = tok_expect(c, K_IDENT, "a loop variable name");
+        if (tok_check_word(c, "in") == 1) {
+            tok_advance(c);
+            node.kind = N_FORIN;
+            node.declType = declared;
+            node.s = name.text;
+            node.a = parse_expression(c);
+            tok_expect(c, K_RPAREN, "')' after the for-in iterable");
+            node.b = parse_statement(c);
+            return node;
+        }
+        node.kind = N_FOR;
+        Node init;
+        init.kind = N_VARDECL;
+        init.line = name.line;
+        init.col = name.col;
+        init.declType = declared;
+        init.s = name.text;
+        tok_expect(c, K_ASSIGN, "'=' or 'in' after the loop variable");
+        init.a = parse_expression(c);
+        init.flags = F_HAS_INIT;
+        node.a = init;
+        tok_expect(c, K_SEMI, "';' after the for initializer");
+        node.b = parse_expression(c);
+        tok_expect(c, K_SEMI, "';' after the for condition");
+        node.c = parse_for_step(c);
+        tok_expect(c, K_RPAREN, "')' after the for clauses");
+        node.kids.append(parse_statement(c));
+        return node;
+    }
+
+    node.kind = N_FOR;
+    Node init;
+    init.kind = N_EXPRSTMT;
+    init.line = tok_peek(c, 0).line;
+    init.col = tok_peek(c, 0).col;
+    init.a = parse_expression(c);
+    node.a = init;
+    tok_expect(c, K_SEMI, "';' after the for initializer");
+    node.b = parse_expression(c);
+    tok_expect(c, K_SEMI, "';' after the for condition");
+    node.c = parse_for_step(c);
+    tok_expect(c, K_RPAREN, "')' after the for clauses");
+    node.kids.append(parse_statement(c));
+    return node;
+};
+
 function<Node> parse_return(Ctx: c) {
     Token start = tok_advance(c);
     Node node;
     node.kind = N_RETURN;
     node.line = start.line;
     node.col = start.col;
-    if (tok_check(c, K_IDENT) == 1 && parse_is_type_word(tok_peek(c, 0).text) == 1 &&
-        parse_looks_like_cast(c) == 1) {
+    if ((tok_check(c, K_IDENT) == 1 && parse_is_type_name(c, tok_peek(c, 0).text) == 1 &&
+         parse_looks_like_cast(c) == 1) ||
+        parse_qualified_cast_ahead(c) == 1) {
         node.declType = parse_type(c);
         tok_expect(c, K_COLON, "':' after return type");
         Node cast;
@@ -485,12 +738,14 @@ function<Node> parse_statement(Ctx: c) {
         string word = tok_peek(c, 0).text;
         if (word == "if") return parse_if(c);
         if (word == "while") return parse_while(c);
+        if (word == "for") return parse_for(c);
         if (word == "return") return parse_return(c);
         if (word == "break") return parse_break(c);
         if (word == "continue") return parse_continue(c);
         if (parse_is_type_name(c, word) == 1 &&
             !(word == "file" && tok_peek(c, 1).kind == K_DOT))
             return parse_var_decl(c);
+        if (parse_qualified_var_ahead(c) == 1) return parse_var_decl(c);
         if (tok_peek(c, 1).kind == K_IDENT) return parse_var_decl(c);
     }
     return parse_expr_statement(c);
@@ -670,8 +925,20 @@ function<Node> parse_unary(Ctx: c) {
         Token at = tok_advance(c);
         return make_unary("~", parse_unary(c), at);
     }
-    if (tok_check(c, K_IDENT) == 1 && parse_is_type_word(tok_peek(c, 0).text) == 1 &&
+    if (tok_check(c, K_IDENT) == 1 && parse_is_type_name(c, tok_peek(c, 0).text) == 1 &&
         parse_looks_like_cast(c) == 1) {
+        Token at = tok_peek(c, 0);
+        Type typ = parse_type(c);
+        tok_expect(c, K_COLON, "':' after cast type");
+        Node cast;
+        cast.kind = N_CAST;
+        cast.line = at.line;
+        cast.col = at.col;
+        cast.castType = typ;
+        cast.a = parse_unary(c);
+        return cast;
+    }
+    if (parse_qualified_cast_ahead(c) == 1) {
         Token at = tok_peek(c, 0);
         Type typ = parse_type(c);
         tok_expect(c, K_COLON, "':' after cast type");
@@ -755,6 +1022,25 @@ function<Node> parse_primary(Ctx: c) {
         tok_advance(c);
         atom = parse_expression(c);
         tok_expect(c, K_RPAREN, "')' after expression");
+    } else if (token.kind == K_LBRACE) {
+        tok_advance(c);
+        Node literal;
+        literal.kind = N_MAPLIT;
+        literal.line = token.line;
+        literal.col = token.col;
+        if (tok_match(c, K_RBRACE) == 0) {
+            while (true) {
+                Node key = parse_expression(c);
+                tok_expect(c, K_COLON, "':' between a Map key and its value");
+                Node value = parse_expression(c);
+                literal.kids.append(key);
+                literal.kids.append(value);
+                if (tok_match(c, K_COMMA) == 0) break;
+                if (tok_check(c, K_RBRACE) == 1) break;
+            };
+            tok_expect(c, K_RBRACE, "'}' after a Map literal");
+        }
+        atom = literal;
     } else {
         parse_error(c, token, "expected an expression, got " + tok_description(token));
     }
@@ -819,6 +1105,84 @@ function<Vector<Node>> parse_arguments(Ctx: c) {
     return args;
 };
 
+function<void> parse_namespace(Ctx: c) {
+    Token start = tok_advance(c);
+    Token name = tok_expect(c, K_IDENT, "a namespace name");
+    if (parse_is_type_word(name.text) == 1)
+        parse_error(c, name, "'" + name.text + "' is a builtin type name");
+    if (name.text == "sys")
+        parse_error(c, name, "'sys' is reserved for the built-in Sys module");
+    tok_expect(c, K_LBRACE, "'{' after the namespace name");
+    string previousNamespace = c.currentNamespace;
+    int previousPrivate = c.namespacePrivate;
+    if (previousNamespace == "") c.currentNamespace = name.text;
+    else c.currentNamespace = previousNamespace + "." + name.text;
+    int blockPrivate = c.namespacePrivate;
+    int pendingPrivate = blockPrivate;
+    while (tok_check(c, K_RBRACE) == 0) {
+        if (tok_check(c, K_EOF) == 1)
+            parse_error(c, tok_peek(c, 0), "unterminated namespace; expected '}'");
+        c.pendingTypeCloses = 0;
+        if (tok_match(c, K_SEMI) == 1) continue;
+        if (tok_check_word(c, "public") == 1) {
+            tok_advance(c);
+            pendingPrivate = 0;
+            tok_match(c, K_COLON);
+            continue;
+        }
+        if (tok_check_word(c, "private") == 1) {
+            tok_advance(c);
+            pendingPrivate = 1;
+            tok_match(c, K_COLON);
+            continue;
+        }
+        if (tok_check(c, K_IMPORTTAG) == 1 || tok_check(c, K_CIMPORT) == 1 ||
+            tok_check(c, K_CLIB) == 1) {
+            if (pendingPrivate == 1)
+                parse_error(c, tok_peek(c, 0),
+                            "visibility modifiers apply to declarations, not imports");
+            if (tok_check(c, K_IMPORTTAG) == 1) parse_import(c);
+            else if (tok_check(c, K_CIMPORT) == 1) parse_c_import(c);
+            else parse_c_lib(c);
+            continue;
+        }
+        if (tok_check_word(c, "namespace") == 1) {
+            c.namespacePrivate = pendingPrivate;
+            parse_namespace(c);
+            c.namespacePrivate = 0;
+            pendingPrivate = blockPrivate;
+            continue;
+        }
+        if (tok_check_word(c, "function") == 1 ||
+            tok_check_word(c, "const") == 1 ||
+            tok_check_word(c, "__C__function") == 1 ||
+            tok_check_word(c, "struct") == 1 ||
+            tok_check_word(c, "class") == 1) {
+            c.namespacePrivate = pendingPrivate;
+            if (tok_check_word(c, "function") == 1)
+                c.program.functions.append(parse_function(c));
+            else if (tok_check_word(c, "const") == 1)
+                c.program.consts.append(parse_const(c));
+            else if (tok_check_word(c, "__C__function") == 1)
+                c.program.functions.append(parse_c_function(c));
+            else if (tok_check_word(c, "struct") == 1)
+                parse_struct(c, 0);
+            else
+                parse_struct(c, 1);
+            c.namespacePrivate = 0;
+            pendingPrivate = blockPrivate;
+            continue;
+        }
+        parse_error(c, tok_peek(c, 0),
+                    "only imports, function, const, struct, class and namespace " +
+                        "declarations are allowed inside a namespace");
+    };
+    tok_expect(c, K_RBRACE, "'}' after namespace body");
+    tok_match(c, K_SEMI);
+    c.currentNamespace = previousNamespace;
+    c.namespacePrivate = previousPrivate;
+};
+
 function<void> parse_run(Ctx: c) {
     parse_scan_type_names(c);
     while (tok_check(c, K_EOF) == 0) {
@@ -857,6 +1221,10 @@ function<void> parse_run(Ctx: c) {
         }
         if (tok_check_word(c, "class") == 1) {
             parse_struct(c, 1);
+            continue;
+        }
+        if (tok_check_word(c, "namespace") == 1) {
+            parse_namespace(c);
             continue;
         }
         parse_error(c, tok_peek(c, 0),

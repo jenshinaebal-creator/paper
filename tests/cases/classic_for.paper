@@ -1,0 +1,15 @@
+<IMPORT>MainLib<IMPORT>
+
+function<void> main() {
+    for (int i = 0; i < 4; i += 1) { print(i); };
+
+    int j = 0;
+    for (j = 0; j < 2; j += 1) { print(j * 10); };
+    for (; j < 3; j += 1) { print(j); };
+
+    for (int k = 0; k < 6; k += 1) {
+        if (k == 1) { continue; };
+        if (k == 4) { break; };
+        print(k);
+    };
+};

@@ -1,0 +1,27 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>StdFileIO<IMPORT>
+
+function<void> main() {
+    bytes data = bytes_alloc(0);
+    data.append_string("ab");
+    data.append_char('\0');
+    data.append_string("cd");
+
+    file handle = file.open("/tmp/paper_test_read_all.bin");
+    handle.write_bytes(data);
+
+    bytes back = handle.read_all();
+    print(back.length());
+    print(back[0]);
+    print(back[1]);
+    print(int: back[2]);
+    print(back[3]);
+    print(back[4]);
+
+    bytes staticForm = file.read_all(handle);
+    print(staticForm.length());
+
+    bytes empty = bytes_alloc(0);
+    handle.write_bytes(empty);
+    print(handle.read_all().length());
+};

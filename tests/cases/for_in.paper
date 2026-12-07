@@ -1,0 +1,58 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Vector<IMPORT>
+<IMPORT>Maps<IMPORT>
+
+struct point {
+    int x;
+    int y;
+}
+
+namespace stats {
+    function<int> total(Vector<int>: values) {
+        int result = 0;
+        for (int value in values) { result += value; };
+        return result;
+    };
+}
+
+function<void> main() {
+    Vector<int> nums;
+    nums.append(1);
+    nums.append(2);
+    nums.append(3);
+    int sum = 0;
+    for (int value in nums) { sum += value; };
+    print(sum);
+    print(stats.total(nums));
+
+    for (int value in nums) {
+        if (value == 2) { continue; };
+        print(value);
+        if (value == 3) { break; };
+    };
+
+    Vector<string> names;
+    names.append("alpha");
+    names.append("beta");
+    for (string name in names) { print(name); };
+
+    Vector<point> points;
+    point p;
+    p.x = 4;
+    p.y = 5;
+    points.append(p);
+    for (point item in points) { print(item.x + item.y); };
+
+    Map<string,int> counts;
+    counts["one"] = 1;
+    counts["two"] = 2;
+    for (string key in counts) { print(key + "=" + counts[key]); };
+
+    Map<int,string> labels;
+    labels[7] = "seven";
+    labels[9] = "nine";
+    for (int key in labels) {
+        print(key);
+        print(labels[key]);
+    };
+};

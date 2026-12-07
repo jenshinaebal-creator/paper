@@ -122,23 +122,29 @@ function<int> main() {
 };
 ```
 
-## 6. Read stdin until EOF
+## 6. Read stdin lines (`read_line`)
 
-`input` returns an empty string at EOF, so the loop test is on length.
+`read_line` allocates its own string; no 4096-byte buffer and no fixed limit.
+Both an empty line and EOF return `""` (the same rule as `input`), so the simple
+loop stops on a blank line; read a fixed count when blank lines matter.
 
 ```paper
 <IMPORT>MainLib<IMPORT>
 
 function<int> main() {
-    string line = alloc(4096);        // input needs a 4096-byte buffer
-    input(line);
-    while (strlen(line) > 0) {
-        print("> " + line);
-        input(line);
+    int number = 1;
+    while (true) {
+        string line = read_line();
+        if (line == "") break;
+        print(number + ": " + line);
+        number += 1;
     };
     return 0;
 };
 ```
+
+With `input(buffer)` instead, the buffer must be `alloc(4096)` and a long line
+leaves the remainder for the next call.
 
 ## 7. File log: write, append, read back
 
@@ -271,49 +277,29 @@ function<int> main() {
 };
 ```
 
-## 11. Number → string (there is no built-in conversion)
+## 11. Number → string (built in)
 
-`"n=" + 5` is a compile error: `+` is `string + string` only. Format through a
-C bridge with `sprintf`. Works for every integer and float format.
-
-Paper has no overloads, so wrap `sprintf` in two embedded C bodies with distinct
-Paper names:
+`+` formats printable values next to a `string`, and `str(value)` converts one
+value explicitly. No C bridge needed now.
 
 ```paper
 <IMPORT>MainLib<IMPORT>
-<C_IMPORT>stdio.h<C_IMPORT>
-
-__C__function<int> format_int(string: buffer, string: format, int64: value) {
-    return sprintf(buffer, format, (long long)value);
-}
-
-__C__function<int> format_double(string: buffer, string: format, double: value) {
-    return sprintf(buffer, format, value);
-}
-
-function<string> str_int(int64: value) {
-    string buffer = alloc(64);
-    format_int(buffer, "%lld", value);
-    return buffer;
-};
-
-function<string> str_double(double: value) {
-    string buffer = alloc(64);
-    format_double(buffer, "%g", value);
-    return buffer;
-};
 
 function<int> main() {
     int count = 42;
-    print("count=" + str_int(count));
-    print("ratio=" + str_double(0.125));
+    print("count=" + count);       // count=42
+    print(1 + 2 + "x");            // 3x
+    print(str(0.125));             // 0.125
+    print(str(true));              // true
+    print(str(L"wide"));           // wide
     return 0;
 };
 ```
 
-A body-less declaration binds the C symbol of the same name, so
-`__C__function<int> sprintf_double(...);` would fail to link — use a real C
-body (as above), a real C symbol, or a Paper wrapper.
+`str` takes `dynamic`, so any scalar converts implicitly. A `string` joined to
+`wstring`/`strutf16` still needs `str(w)` — cross-kind `+` stays an error.
+Formats that `str` does not expose (`%05d`, hex padding) still go through a C
+bridge with `sprintf`.
 
 ## 12. Parse a number from stdin (`parse_int`)
 
@@ -477,10 +463,10 @@ exported.
 <IMPORT>math<IMPORT>
 
 function<int> main() {
-    print(math_gcd(1071, 462));   // 21
-    print(math_isqrt(144));       // 12
-    print(math_sqrt(2.0));        // 1.41421
-    print(math_clamp(15, 0, 10)); // 10
+    print(math.gcd(1071, 462));   // 21
+    print(math.isqrt(144));       // 12
+    print(math.sqrt(2.0));        // 1.41421
+    print(math.clamp(15, 0, 10)); // 10
     return 0;
 };
 ```
@@ -499,7 +485,7 @@ display.
 __C__function<int64> atoll(string: text);
 
 function<int> main(int: argc, Vector<string>: argv) {
-    PaperWindow window;
+    PaperWindow.Window window;
     if (!window.init(800, 600, "PaperWindow")) {
         print("PaperWindow: no display available");
         return 1;
@@ -509,7 +495,7 @@ function<int> main(int: argc, Vector<string>: argv) {
     if (argc > 1) { cap = atoll(argv[1]); };
     if (cap <= 0) { cap = 5; };
 
-    Mouse mouse;
+    PaperWindow.Mouse mouse;
     int64 iterations = 0;
     while (window.Poll()) {
         window.GetMouseWithinWindow(mouse);
@@ -529,14 +515,14 @@ function<int> main(int: argc, Vector<string>: argv) {
 
 ## 18. Bundled `StringMath` library
 
-Byte positions, half-open ranges; `strmath` must be instantiated.
+Byte positions, half-open ranges; `StringMath.strmath` must be instantiated.
 
 ```paper
 <IMPORT>MainLib<IMPORT>
 <IMPORT>StringMath<IMPORT>
 
 function<int> main() {
-    strmath m;
+    StringMath.strmath m;
     string text = "the quick brown fox";
     print(int: m.str_get_pos(text, 4));   // 113 ('q')
     print(m.substr(text, 10, 15));        // brown
@@ -572,6 +558,8 @@ function<int> main() {
     print(window.to_string());     // bc
     bytes past = f.read_at(99, 4);
     print(past.length());          // 0
+    bytes whole = f.read_all();    // binary-safe whole file
+    print(whole.length());         // 7
 
     print(parse_int("0xff", 0));   // 255
     print(parse_int("-1_000", 10));// -1000
@@ -671,23 +659,183 @@ function<int> main() {
 }
 ```
 
+## 23. Built-in `Map<K,V>`
+
+```paper
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Vector<IMPORT>
+<IMPORT>Maps<IMPORT>
+
+function<void> count_words(Vector<string>: words) {
+    Map<string,int> counts;
+    int i = 0;
+    while (i < words.length()) {
+        string word = words[i];
+        if (counts.has(word)) counts[word] += 1;
+        else counts.set(word, 1);
+        i += 1;
+    };
+
+    i = 0;
+    while (i < words.length()) {
+        string word = words[i];
+        print(word);
+        print(counts[word]);
+        print(counts.find(word));   // insertion-order index, -1 when absent
+        i += 1;
+    };
+};
+
+function<void> main() {
+    Vector<string> words;
+    words.append("red");
+    words.append("green");
+    words.append("red");
+    count_words(words);
+
+    Map<dynamic,float> mixed = {"hello": 5, 1: 2, 3.0: 4};
+    print(mixed[1]);          // 2
+    print(mixed.find(1));     // insertion order of the int key
+    print(mixed.find("nope")); // -1
+}
+```
+
+A literal always needs a `Map<K,V>` target type. A missing key reads the zero
+value of `V` without inserting; use `has`/`find` when absence matters.
+
+## 24. String search, split, slices and trimming
+
+```paper
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Vector<IMPORT>
+
+function<int> main() {
+    string csv = "  alpha,beta,gamma  ";
+    string text = string_trim(csv);           // "alpha,beta,gamma"
+    print(string_find(text, ","));            // 5
+    print(string_contains(text, "beta"));     // true
+    print(string_starts_with(text, "alpha")); // true
+    print(string_ends_with(text, "gamma"));   // true
+    print(string_slice(text, 6, 10));         // "beta"
+
+    int comma = string_find(text, ",");
+    print(string_slice(text, 0, comma));      // "alpha"
+
+    Vector<string> parts = string_split(text, ",");
+    print(parts.length());                    // 3
+    print(parts[1]);                          // beta
+    print(string_join(parts, "|"));           // alpha|beta|gamma
+
+    Vector<int> numbers;
+    numbers.append(1);
+    numbers.append(2);
+    numbers.pop();                            // discard the last element
+    print(numbers.length());                  // 1
+    numbers.clear();
+    print(numbers.length());                  // 0
+    return 0;
+};
+```
+
+All offsets are bytes, not code points; slicing can split a UTF-8 sequence.
+`string_slice` clamps both bounds and returns `""` when `end <= start`.
+`string_split` keeps empty pieces (`"a,b,,c"` → 4 elements), returns one piece
+for an empty separator and one empty piece for empty text, and requires the
+`Vector` import. `string_join` is the inverse and accepts an empty vector as
+`""`.
+`Vector` import. `pop` on an empty vector aborts with
+`paper runtime error: Vector: pop from an empty vector`; `clear` leaves the
+same handle empty.
+
+## 25. Namespaces
+
+```paper
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Vector<IMPORT>
+
+namespace shapes {
+    const int64 OFFSET = 10;
+
+    struct point {
+        int x;
+        int y;
+        function<int> total() { return x + y + OFFSET; }
+    }
+
+    function<int> add(int: a, int: b) { return a + b + OFFSET; };
+
+    function<int> total(Vector<point>: points) {
+        int sum = 0;
+        int i = 0;
+        while (i < points.length()) {
+            sum += points[i].total();
+            i += 1;
+        };
+        return sum;
+    };
+}
+
+namespace other {
+    function<int> add(int: a, int: b) { return a - b; };
+}
+
+function<int> main() {
+    print(shapes.add(1, 2));     // 13
+    print(other.add(7, 2));      // 5
+    print(shapes.OFFSET);        // 10
+
+    shapes.point p;
+    p.x = 2;
+    p.y = 3;
+    print(p.total());            // 15
+
+    Vector<shapes.point> points;
+    points.append(p);
+    print(shapes.total(points)); // 15
+    return 0;
+};
+```
+
+Outside the namespace use `Name.fn(...)`, `Name.CONST`, `Name.Type`; inside,
+bare names resolve through the namespace and its ancestors. Namespaces can nest,
+contain imports/C functions, and mark members `private`; imports are
+file-scoped. Selective imports use `<IMPORT>lib.Name<IMPORT>`. Libraries export
+qualified public names, so a consumer calls `nslib.add_seed` after
+`<IMPORT>nslib<IMPORT>` or `<IMPORT>nslib.nslib<IMPORT>`.
+
 ## Error cookbook — exact diagnostics
 
 | Mistake | Diagnostic |
 |---|---|
-| `for (int i = 0; ...)` | `expected ')' after arguments, got 'i'` — no `for`; use `while` |
+| `for (int i = 0 i < n; i += 1)` (missing `;`) | `';' after the for initializer` |
+| `void* p = worker;` where `worker` takes parameters | `function 'worker' takes 1 parameter(s); only a zero-parameter function<void> can be used as a value` |
+| `void* p = worker;` where `worker` returns `int` | `function 'worker' returns a value; only function<void> can be used as a value` |
 | `i++;` | `expected an expression, got ';'` — no `++`; use `i += 1;` |
 | `if (n)` with integer | `cannot convert 'int64' to 'bool' in if condition` — use `if (bool: n)` |
-| `print("x" + 5)` | `operator '+' is only defined for string + string; got 'string' and 'int64'` |
+| `print("x" + someStruct)` | `operator '+' is only defined for string + string; got 'string' and 'box'` |
+| `string s = "x" + n;` without `MainLib` | `string formatting requires <IMPORT>MainLib<IMPORT>` |
+| `"x" + L"y"` | `operator '+' is only defined for string + string; got 'string' and 'wstring'` — use `str(L"y")` |
 | `int n = "x";` | `cannot convert 'string' to 'int64' in initializer of 'n'` |
 | `string s = d;` (`dynamic`) | `cannot convert 'dynamic' to 'string' in initializer of 's'; use an explicit cast, e.g. 'string: value'` |
 | `Vector<int> v;` without import | `type 'Vector' requires <IMPORT>Vector<IMPORT>` |
+| `string_split(...)` without `Vector` | `string_split returns Vector<string>; add <IMPORT>Vector<IMPORT>` |
+| `v.push_back(x)` | `Vector has no method 'push_back' (available: append, clear, insert, length, pop, remove, reverse)` |
+| `v.insert(9, x)` on 2 elements | `paper runtime error: Vector: insert index out of range` |
+| `v.remove(9)` on 2 elements | `paper runtime error: Vector: remove index out of range` |
+| `Map<string,int> m;` without import | `type 'Map' requires <IMPORT>Maps<IMPORT>` |
+| `Map<Vector<int>,int> m;` | `Map key type 'Vector<int64>' is not supported; use a bool, char, integer, float, double, string or dynamic key` |
+| `dynamic d = {"a": 1};` | `a Map literal needs a Map<K,V> target type, got 'dynamic'` |
+| `m["k"]` where key is an int | `cannot convert 'int64' to 'string' in Map key` |
+| `m.nope("k")` on a Map | `Map has no method 'nope' (available: find, get, has, length, set)` |
+| `print(m)` on a Map | `cannot convert 'Map<string,int64>' to 'dynamic' in argument 1 of 'print'` |
 | `file f;` without import | `type 'file' requires <IMPORT>StdFileIO<IMPORT>` |
 | `print(v)` on a vector | `cannot convert 'Vector<int64>' to 'dynamic' in argument 1 of 'print'` |
 | `print(m)` on a struct | `cannot convert 'mouse' to 'dynamic' in argument 1 of 'print'` |
 | `print(1)` without import | `unknown function 'print' (did you forget <IMPORT>MainLib<IMPORT>?)` |
 | `rnd(...)` without import | `unknown function 'rnd' (did you forget <IMPORT>Rnd_O<IMPORT>?)` |
-| `s[0]` on a string | `indexing requires a Vector value, got 'string'` — only Vector, bytes and map sugar index |
+| `s[0] = 'x'` on a string | `cannot assign to a string byte; strings are read-only` |
+| `s[100]` past the end | runtime `string: index out of range` |
+| `for (int x in vectorOfInt8)` | `for-in over Vector<int8> needs a loop variable of type 'int8', got 'int64'` |
 | `b[0]` on a struct without `at`/`set` | `'Name' cannot be indexed: define function<T> at(string key) and function<void> set(string key, T value)` |
 | `bytes b;` without `MainLib` | `type 'bytes' requires <IMPORT>MainLib<IMPORT>` |
 | `b.length()` without `MainLib` | `bytes methods require <IMPORT>MainLib<IMPORT>` |
@@ -696,6 +844,16 @@ function<int> main() {
 | assignment to a constant | `cannot assign to constant 'X'` |
 | non-constant initializer | `constant initializer must be a literal or constant expression` |
 | `d` declared with no value | `dynamic variable 'd' needs an initializer` |
+| `namespace app { function<int> main(...) }` | `'main' must be a top-level function, not inside namespace 'app'` |
+| `namespace sys` | `'sys' is reserved for the built-in Sys module` |
+| `namespace Vector` | `'Vector' is a builtin type name` |
+| duplicate `namespace dup { function f }` | `duplicate function 'dup.f'` |
+| `a.raw()` where `raw` is private | `function 'a.raw' is private to namespace 'a'` |
+| reading a private constant | `constant 'a.SECRET' is private to namespace 'a'` |
+| naming a private type outside | `type 'a.hidden' is private to namespace 'a'` |
+| `<IMPORT>MainLib.X<IMPORT>` | `built-in library 'MainLib' cannot be imported with a namespace filter` |
+| `<IMPORT>lib.zzz<IMPORT>` with no such namespace | `library 'lib' has no exported namespace 'zzz'` |
+| public function returns a private type | `exported function 'a.leak' uses private type 'a.hidden'` |
 | `return "x"` from `function<int>` | `cannot convert 'string' to 'int64' in return statement` |
 | `return double: 1.0` from `function<int>` | `return type 'double' does not match function return type 'int64'` |
 | global `int counter = 0;` | `top-level statements are not allowed; put executable code inside 'function<int> main(...)'` |
@@ -724,11 +882,14 @@ Runtime errors (exit 1, stderr):
 | bad `dynamic` operator combo | `paper runtime error: dynamic '+': expected two numbers or two strings` |
 | `/ 0` or `% 0` | `paper runtime error: division by zero` |
 | vector read past end | `paper runtime error: Vector: index out of range` |
+| `pop` on an empty vector | `paper runtime error: Vector: pop from an empty vector` |
 | bytes read past end | `paper runtime error: bytes: index out of range` |
+| bad `read_at` length | `paper runtime error: file.read_at: length must be between 0 and 67108864 bytes` |
 | malformed `parse_int` | `paper runtime error: parse_int: invalid digit` |
 | `parse_int` overflow | `paper runtime error: parse_int: integer overflows 64 bits` |
 | malformed `parse_float` | `paper runtime error: parse_float: malformed floating-point number` |
-| bad `read_at` length | `paper runtime error: file.read_at: length must be between 0 and 67108864 bytes` |
+| `int x = v.pop();` | `void value cannot be used as 'int64' in initializer of 'x'` — `pop` is void; call it as a statement |
+| `sys.sleep(-1)` | `paper runtime error: sys.sleep: milliseconds must be >= 0` |
 | non-void function falls off | `paper runtime error: function reached the end of its body without returning a value` |
 | unopened `file` handle | `paper runtime error: file: handle is not open` |
 | `rnd` with `min > max` | `paper runtime error: rnd: min must be <= max` |
@@ -758,7 +919,73 @@ Runtime errors (exit 1, stderr):
   braces; `TYPE name()` there is parsed as a field and fails.
 * Imported structs start zeroed: library field defaults do not travel in
   metadata. Imported methods are callable; imported field privacy is preserved.
-* Libraries export every non-`main` function. Prefix public names (`math_`,
-  `geom_`) to avoid `duplicate function` clashes in consumers.
+* Libraries export every public non-`main` function; `private` namespace members
+  stay out of metadata. Use `namespace` for public grouping (`namespace geom {
+  ... }` -> `geom.fn`) or prefix names to avoid `duplicate function` clashes in
+  consumers.
 * C in a library is private to that object; expose functionality through Paper
   wrappers, and the consumer links the recorded `clib` flags automatically.
+
+## 26. Classic `for` and `for-in`
+
+```paper
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Vector<IMPORT>
+<IMPORT>Maps<IMPORT>
+
+function<void> main() {
+    for (int i = 0; i < 3; i += 1) {
+        print(i);
+    };
+
+    Vector<int> values;
+    values.append(4);
+    values.append(5);
+    for (int value in values) {
+        print(value);
+    };
+
+    Map<string,int> counts;
+    counts["a"] = 1;
+    counts["b"] = 2;
+    for (string key in counts) {
+        print(key + "=" + counts[key]);
+    };
+};
+```
+
+* Classic `for`: `init` runs once, `cond` is checked before each body, `step`
+  after each body; `continue` runs `step`. Init may be a declaration or an
+  assignment, and either init or step may be empty.
+* `for-in`: `Vector<T>` yields elements in order, `Map<K,V>` yields keys in
+  insertion order; the declared type must exactly match `T`/`K`.
+
+## 27. Bundled `Threads` library
+
+```paper
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Threads<IMPORT>
+
+function<void> worker() {
+    print("worker running");
+};
+
+function<int> main() {
+    Threads.Thread t;
+    int rc = t.start(worker);   // 0 on success
+    t.lock();                   // join: wait until worker returns
+    print(t.isRunning());       // false
+    return 0;
+};
+```
+
+* `start(void* entry)` takes a bare zero-parameter `function<void>` name; a
+  running thread makes a second `start` return `-2`, a null entry returns `-3`,
+  and `pthread_create` failure returns `-1`.
+* `startArg(entry, arg)` passes a `void*` context to a
+  `function<void>(void*)`; cast a struct handle to `void*` in the caller and back
+  to `Type*` in the worker.
+* `lock()` joins and reaps. `stop()` calls `pthread_cancel` and detaches without
+  waiting; cancellation is best-effort, so a tight Paper loop can outlive it.
+* No mutex/atomic API: keep threads independent or join before touching shared
+  state. The library records `clib pthread`, so the consumer links `-lpthread`.

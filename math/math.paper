@@ -8,49 +8,49 @@
 // Install: ./install.sh   ->  /lib/paper/math.o
 // Import:  <IMPORT>math<IMPORT>
 //
-// Every function is exported (Paper has no private visibility yet), so the
-// `math_` prefix is load-bearing: it is what keeps these names from colliding
-// with a consumer's own functions, which is a hard compile error.
+// Functions live in `namespace math`; consumers call them as `math.abs`,
+// `math.sqrt`, and so on, so the names cannot collide with consumer functions.
 
 <IMPORT>MainLib<IMPORT>
 
 // ---------------------------------------------------------------- integers
 
-function<int64> math_abs(int64: x) {
+namespace math {
+function<int64> abs(int64: x) {
     if (x < 0) { return -x; };
     return x;
 }
 
-function<int64> math_imin(int64: a, int64: b) {
+function<int64> imin(int64: a, int64: b) {
     if (a < b) { return a; };
     return b;
 }
 
-function<int64> math_imax(int64: a, int64: b) {
+function<int64> imax(int64: a, int64: b) {
     if (a > b) { return a; };
     return b;
 }
 
-function<int64> math_clamp(int64: v, int64: lo, int64: hi) {
+function<int64> clamp(int64: v, int64: lo, int64: hi) {
     if (v < lo) { return lo; };
     if (v > hi) { return hi; };
     return v;
 }
 
-function<int64> math_sign(int64: x) {
+function<int64> sign(int64: x) {
     if (x < 0) { return -1; };
     if (x > 0) { return 1; };
     return 0;
 }
 
-function<bool> math_is_even(int64: n) {
+function<bool> is_even(int64: n) {
     return (n & 1) == 0;
 }
 
 // Euclidean gcd. Negative inputs are normalised, gcd(0, 0) is 0.
-function<int64> math_gcd(int64: a, int64: b) {
-    int64 x = math_abs(a);
-    int64 y = math_abs(b);
+function<int64> gcd(int64: a, int64: b) {
+    int64 x = abs(a);
+    int64 y = abs(b);
     while (y != 0) {
         int64 t = x % y;
         x = y;
@@ -60,15 +60,15 @@ function<int64> math_gcd(int64: a, int64: b) {
 }
 
 // lcm(0, n) is 0. Overflow wraps like every other integer operation here.
-function<int64> math_lcm(int64: a, int64: b) {
+function<int64> lcm(int64: a, int64: b) {
     if (a == 0 || b == 0) { return 0; };
-    int64 g = math_gcd(a, b);
-    return math_abs((a / g) * b);
+    int64 g = gcd(a, b);
+    return abs((a / g) * b);
 }
 
 // Exponentiation by squaring. Negative exponents are an error: this is an
 // integer function, and there is no sensible integer answer below zero.
-function<int64> math_ipow(int64: base, int64: exp) {
+function<int64> ipow(int64: base, int64: exp) {
     int64 result = 1;
     int64 b = base;
     int64 e = exp;
@@ -84,7 +84,7 @@ function<int64> math_ipow(int64: base, int64: exp) {
 // Babylon's method from an integer seed; the seed is written as x/2 + (x & 1)
 // rather than (x + 1) / 2 so that n = INT64_MAX cannot overflow before the
 // first step.
-function<int64> math_isqrt(int64: n) {
+function<int64> isqrt(int64: n) {
     if (n <= 0) { return 0; };
     int64 x = n;
     int64 y = x / 2 + (x & 1);
@@ -96,7 +96,7 @@ function<int64> math_isqrt(int64: n) {
 }
 
 // Floor of log2 for n >= 1; returns -1 for n <= 0.
-function<int64> math_log2(int64: n) {
+function<int64> log2(int64: n) {
     if (n <= 0) { return -1; };
     int64 r = 0;
     int64 v = n;
@@ -109,17 +109,17 @@ function<int64> math_log2(int64: n) {
 
 // ---------------------------------------------------------------- doubles
 
-function<double> math_fabs(double: x) {
+function<double> fabs(double: x) {
     if (x < 0.0) { return -x; };
     return x;
 }
 
-function<double> math_fmin(double: a, double: b) {
+function<double> fmin(double: a, double: b) {
     if (a < b) { return a; };
     return b;
 }
 
-function<double> math_fmax(double: a, double: b) {
+function<double> fmax(double: a, double: b) {
     if (a > b) { return a; };
     return b;
 }
@@ -128,14 +128,14 @@ function<double> math_fmax(double: a, double: b) {
 // starting guess only costs iterations, not accuracy. Returns 0 for x <= 0:
 // Paper has no NaN and `0.0 / 0.0` traps, so a negative root cannot be
 // represented and is reported as zero rather than as garbage.
-function<double> math_sqrt(double: x) {
+function<double> sqrt(double: x) {
     if (x <= 0.0) { return 0.0; };
     double guess = x;
     if (guess < 1.0) { guess = 1.0; };
     int i = 0;
     while (i < 60) {
         double next = (guess + x / guess) * 0.5;
-        if (math_fabs(next - guess) < 1.0e-15) { return next; };
+        if (fabs(next - guess) < 1.0e-15) { return next; };
         guess = next;
         i += 1;
     };
@@ -143,19 +143,19 @@ function<double> math_sqrt(double: x) {
 }
 
 // Truncation toward zero. cvttsd2si already does that, so this is a cast.
-function<double> math_trunc(double: x) {
+function<double> trunc(double: x) {
     return double: (int64: x);
 }
 
 // Truncation rounds toward zero, so floor/ceil differ from it only when the
 // value is negative or positive respectively and has a fractional part.
-function<double> math_floor(double: x) {
+function<double> floor(double: x) {
     int64 t = int64: x;
     if (double: t > x) { t = t - 1; };
     return double: t;
 }
 
-function<double> math_ceil(double: x) {
+function<double> ceil(double: x) {
     int64 t = int64: x;
     if (double: t < x) { t = t + 1; };
     return double: t;
@@ -163,36 +163,36 @@ function<double> math_ceil(double: x) {
 
 // Half away from zero, via floor(x + 0.5) for positive and ceil(x - 0.5) for
 // negative. Using floor alone would round -2.5 to -2.
-function<double> math_round(double: x) {
-    if (x < 0.0) { return math_ceil(x - 0.5); };
-    return math_floor(x + 0.5);
+function<double> round(double: x) {
+    if (x < 0.0) { return ceil(x - 0.5); };
+    return floor(x + 0.5);
 }
 
 // x - trunc(x/y)*y. Accurate while x/y fits in int64; beyond that the
 // truncation loses the quotient and the result is wrong. Paper has no
 // floating-point `%`, so this is the honest bound on the operation.
-function<double> math_fmod(double: x, double: y) {
+function<double> fmod(double: x, double: y) {
     if (y == 0.0) { return 0.0; };
-    return x - math_trunc(x / y) * y;
+    return x - trunc(x / y) * y;
 }
 
-function<double> math_lerp(double: a, double: b, double: t) {
+function<double> lerp(double: a, double: b, double: t) {
     return a + (b - a) * t;
 }
 
-function<double> math_deg2rad(double: degrees) {
+function<double> deg2rad(double: degrees) {
     return degrees * 0.017453292519943295;
 }
 
-function<double> math_rad2deg(double: radians) {
+function<double> rad2deg(double: radians) {
     return radians * 57.29577951308232;
 }
 
 // sqrt(a*a + b*b) without a spurious overflow in the intermediate squares:
 // scale by the larger operand first.
-function<double> math_hypot(double: a, double: b) {
-    double x = math_fabs(a);
-    double y = math_fabs(b);
+function<double> hypot(double: a, double: b) {
+    double x = fabs(a);
+    double y = fabs(b);
     if (x < y) {
         double t = x;
         x = y;
@@ -200,5 +200,6 @@ function<double> math_hypot(double: a, double: b) {
     };
     if (x == 0.0) { return 0.0; };
     double r = y / x;
-    return x * math_sqrt(1.0 + r * r);
+    return x * sqrt(1.0 + r * r);
 }
+};

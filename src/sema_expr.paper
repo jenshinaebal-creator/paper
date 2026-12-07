@@ -22,13 +22,43 @@ function<Node> sema_make_call(string: name, Vector<Node>: args, int: line, int: 
     return call;
 };
 
+function<Node> sema_resolve_map_literal(Ctx: c, Node: literal, Type: target) {
+    if (target.kind != T_MAP)
+        sema_error(c, literal.line, literal.col,
+                   "a Map literal needs a Map<K,V> target type, got '" +
+                       type_name_of(target) + "'");
+    if (literal.kids.length() % 2 != 0)
+        sema_error(c, literal.line, literal.col,
+                   "internal: malformed Map literal (odd number of entries)");
+    Vector<Node> resolved;
+    int64 index = 0;
+    while (index < literal.kids.length()) {
+        Node key = sema_resolve_expr(c, literal.kids[index]);
+        key = sema_coerce(c, key, target.key, 0, "Map literal key");
+        Node value;
+        if (literal.kids[index + 1].kind == N_MAPLIT)
+            value = sema_coerce(c, literal.kids[index + 1], target.elem, 0,
+                                "Map literal value");
+        else {
+            value = sema_resolve_expr(c, literal.kids[index + 1]);
+            value = sema_coerce(c, value, target.elem, 0, "Map literal value");
+        }
+        resolved.append(key);
+        resolved.append(value);
+        index += 2;
+    };
+    literal.kids = resolved;
+    literal.typ = target;
+    return literal;
+};
+
 function<bool> sema_can_implicit(Type: from, Type: to) {
     if (from.kind == T_VOID || to.kind == T_VOID) return false;
     if (type_same(from, to) == 1) return true;
     if (to.kind == T_DYNAMIC)
         return from.kind != T_POINTER && from.kind != T_FILE &&
                from.kind != T_BYTES && from.kind != T_VECTOR &&
-               from.kind != T_STRUCT;
+               from.kind != T_MAP && from.kind != T_STRUCT;
     if (from.kind == T_DYNAMIC) return to.kind == T_BOOL;
     if (from.kind == T_BOOL) return type_is_integer(to) == 1 && to.kind != T_BOOL;
     if (to.kind == T_BOOL) return false;
@@ -60,10 +90,11 @@ function<bool> sema_can_explicit(Type: from, Type: to) {
     if (to.kind == T_DYNAMIC)
         return from.kind != T_POINTER && from.kind != T_FILE &&
                from.kind != T_BYTES && from.kind != T_VECTOR &&
-               from.kind != T_STRUCT;
+               from.kind != T_MAP && from.kind != T_STRUCT;
     if (from.kind == T_DYNAMIC) {
         return to.kind != T_POINTER && to.kind != T_FILE && to.kind != T_BYTES &&
-               to.kind != T_VECTOR && to.kind != T_STRUCT && to.kind != T_DYNAMIC;
+               to.kind != T_VECTOR && to.kind != T_MAP && to.kind != T_STRUCT &&
+               to.kind != T_DYNAMIC;
     }
     if (type_is_numeric(from) == 1 && type_is_numeric(to) == 1) return true;
     if (type_is_integer(from) == 1 && to.kind == T_POINTER) return true;
@@ -71,19 +102,28 @@ function<bool> sema_can_explicit(Type: from, Type: to) {
     if (from.kind == T_STRING && to.kind == T_POINTER) return true;
     if (from.kind == T_POINTER && to.kind == T_STRING) return true;
     if (from.kind == T_POINTER && to.kind == T_POINTER) return true;
-    if (from.kind == T_STRUCT && to.kind == T_POINTER && to.pointee.kind == T_STRUCT &&
-        from.name == to.pointee.name)
-        return true;
-    if (from.kind == T_POINTER && to.kind == T_STRUCT && from.pointee.kind == T_STRUCT &&
-        from.pointee.name == to.name)
-        return true;
+    if (from.kind == T_STRUCT && to.kind == T_POINTER) return true;
+    if (from.kind == T_POINTER && to.kind == T_STRUCT) return true;
     return false;
 };
 
 function<Node> sema_coerce(Ctx: c, Node: expr, Type: target, int: explicitOnly,
                            string: context) {
+    if (expr.kind == N_MAPLIT) {
+        if (explicitOnly == 1) {
+            string message = "cannot convert a Map literal to '" + type_name_of(target) +
+                             "'";
+            if (context != "") message = message + " in " + context;
+            sema_error(c, expr.line, expr.col, message);
+        }
+        return sema_resolve_map_literal(c, expr, target);
+    }
     Type from = expr.typ;
-    if (from.kind == 0) sema_error(c, expr.line, expr.col, "internal: expression has no type");
+    if (from.kind == T_VOID) {
+        string message = "void value cannot be used as '" + type_name_of(target) + "'";
+        if (context != "") message = message + " in " + context;
+        sema_error(c, expr.line, expr.col, message);
+    }
     if (type_same(from, target) == 1) return expr;
 
     int literalFits = 0;
@@ -164,6 +204,34 @@ function<Type> sema_common_numeric(Ctx: c, Type: a, Type: b, int: line, int: col
     return type_int32();
 };
 
+function<bool> sema_can_format(Type: typ) {
+    if (typ.kind == T_BOOL || typ.kind == T_CHAR || typ.kind == T_INT8 ||
+        typ.kind == T_INT16 || typ.kind == T_INT32 || typ.kind == T_INT64 ||
+        typ.kind == T_FLOAT32 || typ.kind == T_FLOAT64 || typ.kind == T_DYNAMIC)
+        return true;
+    return false;
+};
+
+function<Node> sema_resolve_typed(Ctx: c, Node: expr, Type: target, string: context) {
+    if (expr.kind == N_MAPLIT) return sema_coerce(c, expr, target, 0, context);
+    Node resolved = sema_resolve_expr(c, expr);
+    return sema_coerce(c, resolved, target, 0, context);
+};
+
+function<Node> sema_string_of(Ctx: c, Node: expr, int: line, int: col) {
+    Func fn = sema_func_find(c, "str");
+    if (fn.name == "" || fn.mode != FN_BUILTIN)
+        sema_error(c, line, col,
+                   "string formatting requires <IMPORT>MainLib<IMPORT>");
+    Node arg = sema_coerce(c, expr, type_dynamic(), 0, "string formatting");
+    Vector<Node> args;
+    args.append(arg);
+    Node call = sema_make_call("str", args, line, col);
+    call.fn = fn;
+    call.typ = fn.ret;
+    return call;
+};
+
 function<Node> sema_resolve_binary(Ctx: c, Node: expr) {
     expr.a = sema_resolve_expr(c, expr.a);
     expr.b = sema_resolve_expr(c, expr.b);
@@ -220,7 +288,8 @@ function<Node> sema_resolve_binary(Ctx: c, Node: expr) {
         return expr;
     }
 
-    if (at.kind == T_DYNAMIC || bt.kind == T_DYNAMIC) {
+    if ((at.kind == T_DYNAMIC || bt.kind == T_DYNAMIC) &&
+        !(op == "+" && (at.kind == T_STRING || bt.kind == T_STRING))) {
         if (op == "+" || op == "-" || op == "*" || op == "/" || op == "%" ||
             op == "<" || op == ">" || op == "<=" || op == ">=") {
             expr.a = sema_coerce(c, expr.a, type_dynamic(), 0, "operator " + op);
@@ -251,6 +320,19 @@ function<Node> sema_resolve_binary(Ctx: c, Node: expr) {
             if (at.kind == T_STRING && bt.kind == T_STRING) {
                 expr.typ = type_string();
                 return expr;
+            }
+            if (at.kind != T_WSTRING && at.kind != T_UTF16 &&
+                bt.kind != T_WSTRING && bt.kind != T_UTF16) {
+                if (at.kind == T_STRING && sema_can_format(bt) == 1) {
+                    expr.b = sema_string_of(c, expr.b, expr.line, expr.col);
+                    expr.typ = type_string();
+                    return expr;
+                }
+                if (bt.kind == T_STRING && sema_can_format(at) == 1) {
+                    expr.a = sema_string_of(c, expr.a, expr.line, expr.col);
+                    expr.typ = type_string();
+                    return expr;
+                }
             }
             sema_error(c, expr.line, expr.col,
                        "operator '+' is only defined for string + string; got '" +
@@ -318,7 +400,47 @@ function<Node> sema_resolve_binary(Ctx: c, Node: expr) {
     return expr;
 };
 
+function<string> sema_namespace_path(Ctx: c, Node: expr) {
+    if (expr.kind == N_VAR) {
+        if (sema_has_var(c, expr.s) == 1) return "";
+        return expr.s;
+    }
+    if (expr.kind == N_MEMBER) {
+        string base = sema_namespace_path(c, expr.a);
+        if (base == "") return "";
+        return base + "." + expr.s;
+    }
+    return "";
+};
+
 function<Node> sema_resolve_member(Ctx: c, Node: expr) {
+    string namespacePath = sema_namespace_path(c, expr);
+    if (namespacePath != "") {
+        ConstInfo namespaced;
+        int resolved = 0;
+        Vector<string> prefixes = sema_scope_prefixes(c);
+        int64 index = 0;
+        while (index < prefixes.length() && resolved == 0) {
+            namespaced = sema_const_find(c, prefixes[index] + "." + namespacePath);
+            if (namespaced.ckind != 0) resolved = 1;
+            index += 1;
+        };
+        if (resolved == 0) namespaced = sema_const_find(c, namespacePath);
+        if (namespaced.ckind != 0) {
+            sema_check_private_const(c, namespaced, expr.line, expr.col);
+            return sema_constant_expr(c, namespaced, expr.line, expr.col);
+        }
+        Vector<string> refPrefixes = sema_scope_prefixes(c);
+        Func refFn;
+        int64 refIndex = 0;
+        while (refIndex < refPrefixes.length() && refFn.name == "") {
+            refFn = sema_func_find(c, refPrefixes[refIndex] + "." + namespacePath);
+            refIndex += 1;
+        };
+        if (refFn.name == "") refFn = sema_func_find(c, namespacePath);
+        if (refFn.name != "")
+            return sema_make_func_ref(c, refFn, expr.line, expr.col);
+    }
     expr.a = sema_resolve_expr(c, expr.a);
     Type base = expr.a.typ;
     if (base.kind == T_POINTER) base = base.pointee;
@@ -401,23 +523,24 @@ function<Node> sema_resolve_object_method(Ctx: c, Node: expr) {
     Vector<Node> args;
     int64 argIndex = 0;
     while (argIndex < expr.kids.length()) {
-        Node arg = sema_resolve_expr(c, expr.kids[argIndex]);
-        arg = sema_coerce(c, arg, method.params[argIndex + 1].typ, 0,
-                          "argument " + u_itoa(argIndex + 1) + " of '" + method.name + "'");
+        Node arg = sema_resolve_typed(c, expr.kids[argIndex],
+                                      method.params[argIndex + 1].typ,
+                                      "argument " + u_itoa(argIndex + 1) + " of '" +
+                                          method.name + "'");
         args.append(arg);
         argIndex += 1;
     };
     Node call = sema_make_call(method.name, sema_prepend_arg(args, receiver),
                                expr.line, expr.col);
+    call.recv = receiver;
+    call.flags = F_HAS_RECV | F_PRERESOLVED;
     call.fn = method;
     call.typ = method.ret;
     return call;
 };
 
 function<Node> sema_resolve_call(Ctx: c, Node: expr) {
-    Func existing = sema_func_find(c, expr.s);
-    if (existing.name == "" && c.hasCurrentFunction == 1 &&
-        c.currentFn.isMethod == 1) {
+    if (c.hasCurrentFunction == 1 && c.currentFn.isMethod == 1) {
         StructDef owner = sema_struct_find(c, c.currentFn.owner);
         int64 index = 0;
         while (index < owner.methods.length()) {
@@ -436,7 +559,21 @@ function<Node> sema_resolve_call(Ctx: c, Node: expr) {
             index += 1;
         };
     }
-    Func fn = sema_func_find(c, expr.s);
+    Func existing;
+    if (sema_has_dot(expr.s) == 1) {
+        existing = sema_func_find(c, expr.s);
+    } else {
+        string scope = "";
+        if (c.hasCurrentFunction == 1) scope = c.currentFn.ns;
+        existing = sema_func_find_in_scope(c, expr.s, scope);
+        if (existing.name != "") expr.s = sema_func_key(existing);
+    }
+    Func fn = existing;
+    if (fn.name != "" && fn.isPrivate == 1 && fn.ns != "" &&
+        sema_can_access_private(c, fn.ns) == 0)
+        sema_error(c, expr.line, expr.col,
+                   "function '" + sema_func_key(fn) + "' is private to namespace '" +
+                       fn.ns + "'");
     if (fn.name == "") {
         string message = "unknown function '" + expr.s + "'";
         if (expr.s == "print" || expr.s == "input" || expr.s == "getch" ||
@@ -477,12 +614,18 @@ function<Node> sema_resolve_call(Ctx: c, Node: expr) {
                    "function '" + expr.s + "' expects " +
                        u_itoa(fn.params.length()) + " argument(s), got " +
                        u_itoa(expr.kids.length()));
+    if (expr.s == "string_split" && c.hasVector == 0)
+        sema_error(c, expr.line, expr.col,
+                   "string_split returns Vector<string>; add <IMPORT>Vector<IMPORT>");
+    if (expr.s == "string_join" && c.hasVector == 0)
+        sema_error(c, expr.line, expr.col,
+                   "string_join takes Vector<string>; add <IMPORT>Vector<IMPORT>");
     Vector<Node> args;
     int64 index = 0;
     while (index < expr.kids.length()) {
-        Node arg = sema_resolve_expr(c, expr.kids[index]);
-        arg = sema_coerce(c, arg, fn.params[index].typ, 0,
-                          "argument " + u_itoa(index + 1) + " of '" + expr.s + "'");
+        Node arg = sema_resolve_typed(c, expr.kids[index], fn.params[index].typ,
+                                      "argument " + u_itoa(index + 1) + " of '" +
+                                          expr.s + "'");
         args.append(arg);
         index += 1;
     };
@@ -490,6 +633,112 @@ function<Node> sema_resolve_call(Ctx: c, Node: expr) {
     expr.fn = fn;
     expr.typ = fn.ret;
     return expr;
+};
+
+function<Node> sema_resolve_map_method(Ctx: c, Node: expr, Node: receiver, Type: mapType) {
+    string method = expr.s;
+    if (method == "length") {
+        if (expr.kids.length() != 0)
+            sema_error(c, expr.line, expr.col, "Map.length takes no arguments");
+        Node length;
+        length.kind = N_MAPLENGTH;
+        length.line = expr.line;
+        length.col = expr.col;
+        length.a = receiver;
+        length.typ = type_int64();
+        return length;
+    }
+    if (method != "find" && method != "has" && method != "get" && method != "set")
+        sema_error(c, expr.line, expr.col,
+                   "Map has no method '" + method +
+                       "' (available: find, get, has, length, set)");
+    int64 expected = 1;
+    if (method == "set") expected = 2;
+    if (expr.kids.length() != expected)
+        sema_error(c, expr.line, expr.col,
+                   "Map." + method + " expects " + u_itoa(expected) +
+                       " argument(s), got " + u_itoa(expr.kids.length()));
+    Node key = sema_resolve_expr(c, expr.kids[0]);
+    key = sema_coerce(c, key, mapType.key, 0, "'Map." + method + "' key");
+    Node node;
+    node.line = expr.line;
+    node.col = expr.col;
+    node.a = receiver;
+    node.b = key;
+    if (method == "has") {
+        node.kind = N_MAPHAS;
+        node.typ = type_bool();
+        return node;
+    }
+    if (method == "find") {
+        node.kind = N_MAPFIND;
+        node.typ = type_int64();
+        return node;
+    }
+    if (method == "get") {
+        node.kind = N_MAPGET;
+        node.typ = mapType.elem;
+        return node;
+    }
+    Node value = sema_resolve_typed(c, expr.kids[1], mapType.elem, "'Map.set' value");
+    node.kind = N_MAPSET;
+    node.kids.append(value);
+    node.typ = type_void();
+    return node;
+};
+
+function<Node> sema_resolve_map_index_assign(Ctx: c, Node: assign) {
+    Node receiver = assign.a.a;
+    Node key = assign.a.b;
+    Type mapType = receiver.typ;
+    key = sema_coerce(c, key, mapType.key, 0, "Map key");
+
+    if (assign.s == "" || assign.s == "=") {
+        Node value = sema_resolve_typed(c, assign.b, mapType.elem, "Map value");
+        Node update;
+        update.kind = N_MAPINDEX;
+        update.line = assign.line;
+        update.col = assign.col;
+        update.a = receiver;
+        update.b = key;
+        update.kids.append(value);
+        update.typ = mapType.elem;
+        return update;
+    }
+
+    Node value = sema_resolve_expr(c, assign.b);
+    Var temp;
+    temp.name = "__map_value";
+    temp.typ = mapType.elem;
+    Node staged;
+    staged.kind = N_VAR;
+    staged.line = assign.line;
+    staged.col = assign.col;
+    staged.s = temp.name;
+    staged.var = temp;
+    staged.typ = mapType.elem;
+    staged.flags = F_PRERESOLVED;
+    Node binary;
+    binary.kind = N_BINARY;
+    binary.line = assign.line;
+    binary.col = assign.col;
+    binary.s = u_slice(bytes_from_string(assign.s), 0, 1);
+    binary.a = staged;
+    binary.b = value;
+    Node combined = sema_resolve_binary(c, binary);
+    combined = sema_coerce(c, combined, mapType.elem, 1, "compound Map assignment");
+
+    Node update;
+    update.kind = N_MAPINDEXUPDATE;
+    update.line = assign.line;
+    update.col = assign.col;
+    update.a = receiver;
+    update.b = key;
+    update.kids.append(combined);
+    update.var = temp;
+    update.elemType = mapType.elem;
+    update.typ = mapType.elem;
+    return update;
 };
 
 function<Node> sema_resolve_method_call(Ctx: c, Node: expr) {
@@ -509,7 +758,7 @@ function<Node> sema_resolve_method_call(Ctx: c, Node: expr) {
 
     if (receiver.kind == N_VAR && receiver.s == "file" && sema_has_var(c, "file") == 0) {
         string key = "file." + method;
-        if (method == "open" || method == "size") {
+        if (method == "open" || method == "size" || method == "read_all") {
             Node call = sema_make_call(key, expr.kids, expr.line, expr.col);
             return sema_resolve_call(c, call);
         }
@@ -519,8 +768,34 @@ function<Node> sema_resolve_method_call(Ctx: c, Node: expr) {
                        "file handle = file.open(\"name\");");
     }
 
+    string namespacePath = sema_namespace_path(c, receiver);
+    if (namespacePath != "") {
+        Vector<string> prefixes = sema_scope_prefixes(c);
+        string namespaceKey = "";
+        int64 index = 0;
+        while (index < prefixes.length() && namespaceKey == "") {
+            string candidate = prefixes[index] + "." + namespacePath;
+            if (sema_func_find(c, candidate + "." + method).name != "")
+                namespaceKey = candidate;
+            index += 1;
+        };
+        if (namespaceKey == "") namespaceKey = namespacePath;
+        if (sema_func_find(c, namespaceKey + "." + method).name != "") {
+            Node call = sema_make_call(namespaceKey + "." + method, expr.kids,
+                                       expr.line, expr.col);
+            return sema_resolve_call(c, call);
+        }
+    }
+
     receiver = sema_resolve_expr(c, receiver);
     Type receiverType = receiver.typ;
+
+    if (receiverType.kind == T_MAP) {
+        if (c.hasMaps == 0)
+            sema_error(c, expr.line, expr.col,
+                       "Map methods require <IMPORT>Maps<IMPORT>");
+        return sema_resolve_map_method(c, expr, receiver, receiverType);
+    }
 
     if (receiverType.kind == T_STRUCT ||
         (receiverType.kind == T_POINTER && receiverType.pointee.kind == T_STRUCT)) {
@@ -547,9 +822,9 @@ function<Node> sema_resolve_method_call(Ctx: c, Node: expr) {
         Vector<Node> args;
         int64 index = 0;
         while (index < expr.kids.length()) {
-            Node arg = sema_resolve_expr(c, expr.kids[index]);
-            arg = sema_coerce(c, arg, fn.params[index + 1].typ, 0,
-                              "argument " + u_itoa(index + 1) + " of 'bytes." + method + "'");
+            Node arg = sema_resolve_typed(c, expr.kids[index], fn.params[index + 1].typ,
+                                          "argument " + u_itoa(index + 1) +
+                                              " of 'bytes." + method + "'");
             args.append(arg);
             index += 1;
         };
@@ -574,17 +849,76 @@ function<Node> sema_resolve_method_call(Ctx: c, Node: expr) {
             length.typ = type_int64();
             return length;
         }
+        if (method == "pop" || method == "clear" || method == "reverse") {
+            if (c.hasVector == 0)
+                sema_error(c, expr.line, expr.col,
+                           "Vector methods require <IMPORT>Vector<IMPORT>");
+            if (expr.kids.length() != 0)
+                sema_error(c, expr.line, expr.col,
+                           "Vector." + method + " takes no arguments");
+            Func fn = sema_make_builtin("Vector." + method, type_void(),
+                                        "paper_vec_" + method);
+            fn.params.append(sema_make_param("handle", receiverType));
+            Vector<Node> args;
+            args.append(receiver);
+            Node call = sema_make_call("Vector." + method, args, expr.line, expr.col);
+            call.fn = fn;
+            call.typ = type_void();
+            return call;
+        }
+        if (method == "insert") {
+            if (c.hasVector == 0)
+                sema_error(c, expr.line, expr.col,
+                           "Vector methods require <IMPORT>Vector<IMPORT>");
+            if (expr.kids.length() != 2)
+                sema_error(c, expr.line, expr.col,
+                           "Vector.insert expects 2 arguments, got " +
+                               u_itoa(expr.kids.length()));
+            Node index = sema_resolve_expr(c, expr.kids[0]);
+            index = sema_coerce(c, index, type_int64(), 0, "'Vector.insert' index");
+            Node value = sema_resolve_typed(c, expr.kids[1], receiverType.elem,
+                                            "'Vector.insert' value");
+            Node insert;
+            insert.kind = N_VECTORINSERT;
+            insert.line = expr.line;
+            insert.col = expr.col;
+            insert.a = receiver;
+            insert.b = index;
+            insert.kids.append(value);
+            insert.typ = type_void();
+            return insert;
+        }
+        if (method == "remove") {
+            if (c.hasVector == 0)
+                sema_error(c, expr.line, expr.col,
+                           "Vector methods require <IMPORT>Vector<IMPORT>");
+            if (expr.kids.length() != 1)
+                sema_error(c, expr.line, expr.col,
+                           "Vector.remove expects 1 argument, got " +
+                               u_itoa(expr.kids.length()));
+            Node index = sema_resolve_expr(c, expr.kids[0]);
+            index = sema_coerce(c, index, type_int64(), 0, "'Vector.remove' index");
+            Node remove;
+            remove.kind = N_VECTORREMOVE;
+            remove.line = expr.line;
+            remove.col = expr.col;
+            remove.a = receiver;
+            remove.b = index;
+            remove.typ = type_void();
+            return remove;
+        }
         if (method != "append")
             sema_error(c, expr.line, expr.col,
-                       "Vector has no method '" + method + "' (available: append, length)");
+                       "Vector has no method '" + method +
+                           "' (available: append, clear, insert, length, pop, remove, reverse)");
         if (c.hasVector == 0)
             sema_error(c, expr.line, expr.col,
                        "Vector methods require <IMPORT>Vector<IMPORT>");
         if (expr.kids.length() != 1)
             sema_error(c, expr.line, expr.col,
                        "Vector.append expects 1 argument, got " + u_itoa(expr.kids.length()));
-        Node arg = sema_resolve_expr(c, expr.kids[0]);
-        arg = sema_coerce(c, arg, receiverType.elem, 0, "'Vector.append' argument");
+        Node arg = sema_resolve_typed(c, expr.kids[0], receiverType.elem,
+                                      "'Vector.append' argument");
         Node append;
         append.kind = N_VECTORAPPEND;
         append.line = expr.line;
@@ -597,7 +931,8 @@ function<Node> sema_resolve_method_call(Ctx: c, Node: expr) {
 
     if (receiverType.kind != T_FILE)
         sema_error(c, expr.line, expr.col,
-                   "method '" + method + "' requires a file handle or a Vector, got '" +
+                   "method '" + method +
+                       "' requires a file handle, a Vector or a Map, got '" +
                        type_name_of(receiverType) + "'");
     if (c.hasStdFile == 0)
         sema_error(c, expr.line, expr.col,
@@ -622,11 +957,11 @@ function<Node> sema_resolve_method_call(Ctx: c, Node: expr) {
     }
 
     if (method != "append" && method != "write" && method != "read" &&
-        method != "size" && method != "read_at" && method != "write_bytes" &&
-        method != "append_bytes")
+        method != "size" && method != "read_at" && method != "read_all" &&
+        method != "write_bytes" && method != "append_bytes")
         sema_error(c, expr.line, expr.col,
                    "file has no method '" + method +
-                       "' (available: append, write, read, size, read_at, " +
+                       "' (available: append, write, read, size, read_at, read_all, " +
                        "write_bytes, append_bytes)");
 
     string key = "file." + method;
@@ -641,9 +976,9 @@ function<Node> sema_resolve_method_call(Ctx: c, Node: expr) {
     Vector<Node> args;
     int64 index = 0;
     while (index < expr.kids.length()) {
-        Node arg = sema_resolve_expr(c, expr.kids[index]);
-        arg = sema_coerce(c, arg, fn.params[index + 1].typ, 0,
-                          "argument " + u_itoa(index + 1) + " of 'file." + method + "'");
+        Node arg = sema_resolve_typed(c, expr.kids[index], fn.params[index + 1].typ,
+                                      "argument " + u_itoa(index + 1) + " of 'file." +
+                                          method + "'");
         args.append(arg);
         index += 1;
     };
@@ -734,8 +1069,7 @@ function<Node> sema_resolve_struct_index_assign(Ctx: c, Node: assign) {
     key = sema_coerce(c, key, reader.params[1].typ, 0, "map key");
 
     if (assign.s == "" || assign.s == "=") {
-        Node value = sema_resolve_expr(c, assign.b);
-        value = sema_coerce(c, value, writer.params[2].typ, 0, "map value");
+        Node value = sema_resolve_typed(c, assign.b, writer.params[2].typ, "map value");
         Node call;
         call.kind = N_CALL;
         call.line = assign.line;
@@ -829,9 +1163,21 @@ function<Node> sema_resolve_expr(Ctx: c, Node: expr) {
             }
         }
         if (sema_has_var(c, expr.s) == 0) {
-            ConstInfo constant = sema_const_find(c, expr.s);
-            if (constant.ckind != 0)
+            string activeNamespace = "";
+            if (c.hasCurrentFunction == 1) activeNamespace = c.currentFn.ns;
+            else activeNamespace = c.currentNamespace;
+            ConstInfo constant =
+                sema_const_find_in_scope(c, expr.s, activeNamespace);
+            if (constant.ckind != 0) {
+                sema_check_private_const(c, constant, expr.line, expr.col);
                 return sema_constant_expr(c, constant, expr.line, expr.col);
+            }
+        }
+        if (sema_has_var(c, expr.s) == 0) {
+            string active = sema_active_namespace(c);
+            Func refFn = sema_func_find_in_scope(c, expr.s, active);
+            if (refFn.name != "")
+                return sema_make_func_ref(c, refFn, expr.line, expr.col);
         }
         expr.var = sema_lookup_var(c, expr.s, expr.line, expr.col);
         expr.typ = expr.var.typ;
@@ -899,6 +1245,11 @@ function<Node> sema_resolve_expr(Ctx: c, Node: expr) {
             Type base = expr.a.a.typ;
             if (base.kind == T_POINTER) base = base.pointee;
             if (base.kind == T_STRUCT) return sema_resolve_struct_index_assign(c, expr);
+            if (expr.a.a.typ.kind == T_MAP)
+                return sema_resolve_map_index_assign(c, expr);
+            if (expr.a.a.typ.kind == T_STRING)
+                sema_error(c, expr.line, expr.col,
+                           "cannot assign to a string byte; strings are read-only");
             if (expr.s != "" && expr.s != "=")
                 sema_error(c, expr.line, expr.col,
                            "compound assignment to a Vector or bytes element is " +
@@ -919,7 +1270,8 @@ function<Node> sema_resolve_expr(Ctx: c, Node: expr) {
                 expr.a.typ = expr.a.a.typ.elem;
             } else {
                 sema_error(c, expr.a.line, expr.a.col,
-                           "indexing requires a Vector value, got '" +
+                           "indexing requires a Vector, bytes, Map or a struct " +
+                               "with at/set, got '" +
                                type_name_of(expr.a.a.typ) + "'");
             }
             expr.b = sema_resolve_expr(c, expr.b);
@@ -931,7 +1283,7 @@ function<Node> sema_resolve_expr(Ctx: c, Node: expr) {
             sema_error(c, expr.line, expr.col,
                        "assignment target must be a variable or a field");
         expr.a = sema_resolve_expr(c, expr.a);
-        expr.b = sema_resolve_expr(c, expr.b);
+        if (expr.b.kind != N_MAPLIT) expr.b = sema_resolve_expr(c, expr.b);
         Type target = expr.a.typ;
         if (expr.s == "" || expr.s == "=") {
             expr.b = sema_coerce(c, expr.b, target, 0, "assignment");
@@ -972,6 +1324,7 @@ function<Node> sema_resolve_expr(Ctx: c, Node: expr) {
     }
 
     if (expr.kind == N_CALL) {
+        if ((expr.flags & F_PRERESOLVED) != 0) return expr;
         if ((expr.flags & F_HAS_RECV) != 0) return sema_resolve_method_call(c, expr);
         return sema_resolve_call(c, expr);
     }
@@ -982,6 +1335,17 @@ function<Node> sema_resolve_expr(Ctx: c, Node: expr) {
         Type base = expr.a.typ;
         if (base.kind == T_POINTER) base = base.pointee;
         if (base.kind == T_STRUCT) return sema_resolve_struct_index(c, expr);
+        if (expr.a.typ.kind == T_MAP) {
+            expr.b = sema_coerce(c, expr.b, expr.a.typ.key, 0, "Map key");
+            Node read;
+            read.kind = N_MAPINDEX;
+            read.line = expr.line;
+            read.col = expr.col;
+            read.a = expr.a;
+            read.b = expr.b;
+            read.typ = expr.a.typ.elem;
+            return read;
+        }
         if (expr.a.typ.kind == T_BYTES) {
             if (type_is_integer(expr.b.typ) == 0 || expr.b.typ.kind == T_BOOL)
                 sema_error(c, expr.line, expr.col,
@@ -991,9 +1355,19 @@ function<Node> sema_resolve_expr(Ctx: c, Node: expr) {
             expr.typ = type_char();
             return expr;
         }
+        if (expr.a.typ.kind == T_STRING) {
+            if (type_is_integer(expr.b.typ) == 0 || expr.b.typ.kind == T_BOOL)
+                sema_error(c, expr.line, expr.col,
+                           "string index must be an integer, got '" +
+                               type_name_of(expr.b.typ) + "'");
+            expr.b = sema_coerce(c, expr.b, type_int64(), 0, "string index");
+            expr.typ = type_char();
+            return expr;
+        }
         if (expr.a.typ.kind != T_VECTOR)
             sema_error(c, expr.line, expr.col,
-                       "indexing requires a Vector value, got '" +
+                       "indexing requires a Vector, bytes, Map or a struct " +
+                           "with at/set, got '" +
                            type_name_of(expr.a.typ) + "'");
         if (type_is_integer(expr.b.typ) == 0 || expr.b.typ.kind == T_BOOL)
             sema_error(c, expr.line, expr.col,
@@ -1015,6 +1389,7 @@ function<Node> sema_resolve_expr(Ctx: c, Node: expr) {
         expr.typ = type_void();
         return expr;
     }
+    if (expr.kind == N_VECTORINSERT || expr.kind == N_VECTORREMOVE) return expr;
 
     if (expr.kind == N_VECTORLENGTH) {
         expr.a = sema_resolve_expr(c, expr.a);
@@ -1039,7 +1414,24 @@ function<Node> sema_resolve_expr(Ctx: c, Node: expr) {
         return expr;
     }
 
-    if (expr.kind == N_STRUCTINDEXUPDATE) return expr;
+    if (expr.kind == N_MAPLIT) {
+        sema_error(c, expr.line, expr.col,
+                   "a Map literal needs a Map<K,V> target type; write " +
+                       "Map<K,V> name = { ... } or assign it to a Map");
+    }
+    if (expr.kind == N_MAPINDEX) {
+        Node read = expr;
+        read.a = sema_resolve_expr(c, read.a);
+        read.b = sema_resolve_expr(c, read.b);
+        if (read.a.typ.kind != T_MAP)
+            sema_error(c, read.line, read.col,
+                       "Map indexing requires a Map value, got '" +
+                           type_name_of(read.a.typ) + "'");
+        read.b = sema_coerce(c, read.b, read.a.typ.key, 0, "Map key");
+        read.typ = read.a.typ.elem;
+        return read;
+    }
+    if (expr.kind == N_MAPINDEXUPDATE) return expr;
 
     return expr;
 };

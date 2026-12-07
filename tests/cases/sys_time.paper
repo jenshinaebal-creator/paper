@@ -1,0 +1,9 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Sys<IMPORT>
+
+function<void> main() {
+    int64 first = sys.time();
+    int64 second = sys.time();
+    print(first > 1600000000);
+    print(second >= first);
+};

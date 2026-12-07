@@ -1,0 +1,6 @@
+<IMPORT>MainLib<IMPORT>
+
+function<void> main() {
+    string text = "hey";
+    print(text[3]);
+};

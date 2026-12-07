@@ -1,0 +1,9 @@
+<IMPORT>MainLib<IMPORT>
+
+namespace a {
+    private const int64 SECRET = 2;
+}
+
+function<void> main() {
+    print(a.SECRET);
+};

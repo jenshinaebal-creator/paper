@@ -1,9 +1,10 @@
 # Designing the exported surface of a Paper library
 
-Paper has no `private` functions, no namespaces, no generics over structs and no
-source modules. Every design decision below exists to make those limits
-survivable. The exported surface **is** the API: consumers see only signatures
-and struct layouts from metadata.
+Paper has no `private` functions, no generics over structs and no source
+modules. `namespace Name { ... }` groups namespaces but is not a visibility
+boundary: every export remains public. Every design decision below exists to
+make those limits survivable. The exported surface **is** the API: consumers see
+only signatures and struct layouts from metadata.
 
 ## 1. One file, one library, one concern
 
@@ -28,21 +29,29 @@ Rules and consequences:
 
 ## 2. Name everything like it is already public
 
-Because it is. Rust-style prefixing is the only collision defence:
+Because it is. `namespace` is the collision defence; prefixing remains for
+freestanding names and legacy libraries:
 
 ```paper
 // json.paper
-function<bool> json_parse(string: text, JsonDoc*: out) { ... }
-function<string> json_emit(JsonDoc*: doc) { ... }
-function<int64> json_version() { return 1; }
+namespace json {
+    function<bool> parse(string: text, Doc*: out) { ... }
+    function<string> emit(Doc*: doc) { ... }
+    function<int64> version() { return 1; }
+}
+
+struct Doc { ... }   // freestanding struct, unique name
 ```
 
-* Prefix functions with the library name or a clear domain word.
-* Prefix structs/classes too: `JsonDoc`, not `Doc`.
+* Put related functions/constants/types in `namespace json`; consumers call
+  `json.parse`, `json.version` and spell types `json.Doc`.
+* Freestanding functions/structs still need unique names; prefix them
+  (`json_parse`, `JsonDoc`) when not namespaced.
 * Avoid runtime names (`print`, `input`, `alloc`, `strlen`, `rnd`, `file`,
   `Vector`) and built-in library names.
-* Duplicate exported function with a consumer function, or with any imported
-  library, is a hard compile error at the consumer. There is no shadowing.
+* Duplicate exported qualified names with a consumer function, or with any
+  imported library, are hard compile errors at the consumer. There is no
+  shadowing.
 * Names that differ only by case are distinct but confusing; don't.
 
 If the library is purely functional, skip structs entirely — a `math`-style
@@ -71,9 +80,11 @@ not embed a hash check beyond the `paperlib 2` format version.
 
 ## 4. Construction: defaults do not cross the boundary
 
-Field defaults run only when the *declaring* compilation unit allocates the
-struct. A consumer's `JsonDoc doc;` allocates the recorded size and zeroes it —
-it never runs `json.paper`'s defaults. Export an initialiser:
+Explicit field initialisers run only when the *declaring* compilation unit
+allocates the struct. A consumer's `JsonDoc doc;` allocates the recorded size
+from zero and never runs `json.paper`'s defaults (nested structs and
+`Vector`/`Map`/`bytes` handles are still synthesized, as for any declaration).
+Export an initialiser:
 
 ```paper
 struct JsonDoc {
@@ -139,21 +150,30 @@ Consequences:
 * `Vector<Name>` is a valid exported parameter/return/element type; the consumer
   installs `Name` first, then resolves the element type. `bytes` exports as the
   built-in `bytes` spelling and needs `MainLib` in the consumer.
+* `Map<K,V>` is a valid exported parameter/return/field type and spells as
+  `Map<int64,string>`, `Map<string,Name>`, etc. Its comma makes the metadata
+  reader split parameter and field lists only at angle-bracket depth 0, so a
+  consumer that predates Maps cannot read the object. A consumer field starts
+  with an empty map (the default map allocation is synthesized, like vectors).
 * Top-level `const` values export as `const` metadata and inline into the
   consumer; they have no symbol. Use them for token kinds, limits and string
   constants instead of duplicate literals.
 
 ## 6. Visibility that actually survives
 
-Exported metadata keeps **field privacy**. A consumer accessing a private field
-gets `field 'depth' is private to 'Stack'`. Method privacy is **not** kept —
-every exported method is callable from outside. Therefore:
-
+Exported metadata keeps **field privacy** and omits **private namespace
+members**. A consumer accessing a private field gets `field 'depth' is private
+to 'Stack'`; private namespace functions/constants/types are absent from
+metadata, so consumers cannot name them. Public signatures must not reference
+private types (the producer rejects that export). Because:
 * Put invariants in private fields and public methods; that is real protection
   against accidental consumer writes.
-* Do not rely on a private *method* being hidden: free functions are exported
-  too, so the only privacy for callables is convention and naming (an
-  `_internal` suffix). Write every method so it is safe to call from outside.
+* `private` on a namespace declaration protects callers across the library
+  boundary, not code inside the same object; same-namespace/subtree code can use
+  it.
+* Do not rely on a private *method* being hidden: method privacy is not
+  recorded, so every exported method is callable from outside (methods of
+  private types are omitted).
 * Constructors with parameters, static methods and inheritance do not exist.
   Module-level prefixed functions are the "static" API; `init` methods are the
   constructor API.
@@ -170,9 +190,19 @@ function<string> json_quote(string: text) {
 }
 ```
 
-* `+` concatenates `string + string` only; there is no number→string formatter,
-  so number formatting needs a C bridge (see `paper` skill recipe 10) and that
-  bridge gets merged into the library.
+* `+` concatenates two `string`s (still a `paper_str_concat` runtime call at
+  link). `string + <printable scalar>` formats the scalar through `str`
+  (`"n=" + count` works) and therefore requires `<IMPORT>MainLib<IMPORT>` in the
+  library; `str(value)` does too. The consumer's runtime supplies both symbols.
+* `string_find`, `string_contains`, `string_starts_with`, `string_ends_with`,
+  `string_slice`, `string_trim`, `string_split` and `read_line` are MainLib
+  runtime builtins available to libraries the same way. `string_split` returns
+  `Vector<string>`, so the library itself needs `<IMPORT>Vector<IMPORT>`; a
+  consumer that indexes or calls methods on the result needs its own Vector
+  import.
+* `panic(message)` aborts with `paper runtime error: <message>` and the
+  library's `(path:line)`. Use it for programmer-error assertions; keep expected
+  failure in return values.
 * `input`/`file.read` buffers are caller-owned and must be ≥4096 bytes; `rnd`
   text buffers ≥64 bytes. A library that takes a caller buffer should document
   the minimum size — it cannot check it from Paper.
@@ -185,8 +215,9 @@ function<string> json_quote(string: text) {
 ## 8. Errors: return values, not exceptions
 
 A Paper library cannot throw, catch or return a union. Runtime checks abort the
-process (`paper runtime error: ...`, exit 1). Design exported functions so
-expected failure is a value:
+process (`paper runtime error: ... (path:line)`, exit 1); inside library code the
+path is the library's own source, embedded when it was compiled. Design exported
+functions so expected failure is a value:
 
 ```paper
 function<bool> json_parse(string: text, JsonDoc*: out) {
@@ -213,19 +244,24 @@ All three are legal exported types, with caveats:
   concrete types when you can — consumers get compile-time checking.
 * `Vector<T>` is a handle. Libraries can accept, mutate and return vectors
   (append through a parameter is visible to the caller). `T` is a scalar-sized
-  type; structs/classes cannot live in a `Vector`. Reading out of range aborts;
-  writing out of range grows.
+  type (1..16 bytes), including struct/class handles: `Vector<Name>` stores
+  8-byte handles and exports as `Vector<Name>`. Reading out of range aborts;
+  writing out of range grows. `pop()` removes the last element and `clear()`
+  empties the vector; both return `void`, and `pop` on an empty vector aborts.
 * `file` handles are legal in signatures but the consumer needs
   `<IMPORT>StdFileIO<IMPORT>` to declare one. `file` cannot go into `dynamic`.
+  `size`, `read_at` and `read_all` are available too; `read_at`/`read_all`
+  return `bytes`, so both the library and any consumer touching those values
+  need `<IMPORT>MainLib<IMPORT>` (the `bytes` type and methods live there).
 * Pointers `T*` are opaque buffers in Paper; struct pointers are the useful
   case (`Vec2*`), string→buffer conversions are implicit in calls.
 
 ## 10. C is an implementation detail
 
-Use C for what Paper cannot do (formatting, syscalls, libm), then wrap it in a
-Paper function. C functions are private to the library object — they are not in
-metadata — and `<C_LIB>` flags travel as `clib` lines. That is exactly the
-right seam:
+Use C for what Paper cannot do (X11, libm, system APIs with no Paper or runtime
+helper), then wrap it in a Paper function. C functions are private to the
+library object — they are not in metadata — and `<C_LIB>` flags travel as
+`clib` lines. That is exactly the right seam:
 
 ```paper
 <C_IMPORT>math.h<C_IMPORT>

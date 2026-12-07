@@ -116,6 +116,7 @@ PAPER_LIBDIR="$store" ./paper compile math/math.paper --library
 PAPER_LIBDIR="$store" ./paper run tests/libs/math_consumer.paper
 
 PAPER_LIBDIR="$store" ./paper compile StringMath/StringMath.paper --library
+PAPER_LIBDIR="$store" ./paper compile Threads/Threads.paper --library
 PAPER_LIBDIR="$store" ./paper run tests/libs/stringmath_consumer.paper
 
 PAPER_LIBDIR="$store" ./paper compile PaperWindow/PaperWindow.paper --library

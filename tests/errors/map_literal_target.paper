@@ -1,0 +1,5 @@
+<IMPORT>Maps<IMPORT>
+
+function<void> main() {
+    dynamic value = {"a": 1};
+};

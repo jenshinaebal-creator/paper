@@ -1,0 +1,17 @@
+<IMPORT>MainLib<IMPORT>
+
+function<void> main() {
+    string text = "hey";
+    print(text[0]);
+    print(text[2]);
+    print(int: text[1]);
+    int i = 0;
+    while (i < strlen(text)) {
+        print(text[i]);
+        i += 1;
+    };
+
+    string empty = "";
+    int length = int: strlen(empty);
+    if (length == 0) { print("empty"); };
+};

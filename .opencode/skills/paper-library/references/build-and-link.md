@@ -10,9 +10,9 @@ Everything here is implemented in this repo: `src/driver.paper`
 
 `paper compile lib.paper --library` runs the normal frontend (lex, parse, sema
 in library mode), emits assembly with `.globl paper_fn_<name>` for every
-non-builtin function, appends a non-alloc `.paper_exports` section, assembles
-it, and optionally merges a C bridge with `ld -r`. The result is one relocatable
-object:
+non-builtin function (dots in qualified names become underscores), appends a
+non-alloc `.paper_exports` section, assembles it, and optionally merges a C
+bridge with `ld -r`. The result is one relocatable object:
 
 ```text
 lib.o
@@ -20,13 +20,22 @@ lib.o
 ├── .rodata        string literals, float constants
 ├── .rela.text     calls to runtime symbols and C wrappers
 ├── .paper_exports paperlib 2 metadata (PROGBITS, non-alloc)
-├── .symtab        T paper_fn_geo_sum / T paper_m_Vec2_sum; U paper_missing_return
+├── .symtab        T paper_fn_geo_sum / T paper_m_Vec2_sum / T paper_fn_nslib_make;
+│                  U paper_missing_return; C paper_src_file / C paper_src_line
 └── .note.GNU-stack
 ```
 
 The object **does not link the runtime**. `paper_missing_return`, `paper_print`,
-`paper_alloc`, vector helpers and C wrappers stay undefined until a consumer
-executable links against the library and the runtime.
+`paper_alloc`, `paper_str`, `paper_string_split`, `paper_vec_*` and any external
+C symbol stay undefined until a consumer executable links the library, the
+runtime and the C libraries. The generated `paper_cwrap_<lib>_*` wrappers are
+defined in the merged object; calls in `.text` target them.
+
+Every object also emits the common symbols `paper_src_file` and `paper_src_line`
+and writes both before each statement, with a `lea` of the interned source path.
+The path is the string the compiler was given, so an abort inside library code
+prints `(lib.paper:line)`; the linker folds all objects' common definitions into
+one pair. Inline assembly statements do not update the location.
 
 ## Commands
 
@@ -76,24 +85,34 @@ Dependencies are resolved recursively from the *object's* directory too, so a
 library that imports a sibling object keeps working when both live in the same
 store. Cycles and name mismatches are hard errors.
 
+Import syntax `<IMPORT>Name<IMPORT>` installs every exported name;
+`<IMPORT>Name.Space<IMPORT>` installs only declarations whose qualified name is
+`Space` or starts with `Space.` (free functions, constants, structs/classes and
+their methods). Filtering a built-in library and a filter that matches nothing
+are compile errors. A selected function's signatures still need their types to
+be in the selected subtree; import the enclosing namespace when in doubt.
+
 ## Exported symbols
 
 | Source | Symbol | Exported? |
 |---|---|---|
 | `function<int> add(...)` | `paper_fn_add` | yes, `.globl` |
+| `function<int> add` inside `namespace geo` | `paper_fn_geo_add` | yes, exported as qualified `fn geo.add` |
 | `function<int> helper(...)` used privately | `paper_fn_helper` | yes — there is no private function |
 | `class Stack { function<int> push() }` | `paper_m_Stack_push` | yes, but not in the global function table |
-| runtime `print`, `alloc`, … | `paper_print`, … | never re-emitted; unresolved until consumer links |
+| runtime builtin `print`, `str`, `string_split`, `panic`, `file.read_all`, … | `paper_print`, `paper_str`, … | never re-emitted; unresolved until consumer links the runtime |
+| source-location state (every object) | `paper_src_file`, `paper_src_line` | common (C) symbols; codegen writes them before each statement |
 | imported library function | `paper_fn_<name>` | not re-emitted; call resolves at consumer link |
 | `__C__function<T> f()` | `paper_cwrap_<lib>_f` | yes, prefixed with the library name |
 | embedded C body | static C function inside the merged bridge | no |
 
-Methods are globally visible symbols (`paper_m_<Type>_<name>`) and the source
-style is `obj.method()`. Metadata also emits an `fn` entry per method carrying
-the hidden receiver as the first parameter. Two libraries may both export
-`push` on different structs; two may not export the same global function or
-struct name — that is the `duplicate function` / struct-conflict diagnostic at
-import time.
+Methods are globally visible symbols (`paper_m_<Type>_<name>`, dots in a
+qualified owner become underscores) and the source style is `obj.method()`.
+Metadata emits one `method` entry per method without the hidden receiver;
+methods are not emitted as global `fn` entries. Two libraries may both export
+`push` on different structs; two may not export the same global function,
+qualified name or struct name — that is the `duplicate function` /
+struct-conflict diagnostic at import time.
 
 ## Metadata format (`paperlib 2`)
 
@@ -128,7 +147,8 @@ Rules the reader enforces (`lib_read_object` in `src/library.paper`):
 * `fn <name> <return> [<p1>,<p2>,...]` — every non-builtin function, including
   methods, whose first parameter is the hidden `this` (`Counter*` here). Types
   parsed by `types::parseTypeName`; `void` parameters rejected; `main` rejected;
-  duplicate function names rejected. `bytes` and `Vector<Name>` are valid.
+  duplicate function names rejected. `bytes`, `Vector<Name>` and `Map<K,V>` are
+  valid.
 * `method <Struct> <name> <return> [<p1>,...]` — callable signature without
   `this`; owner must exist in the same metadata; duplicate `Owner.method`
   rejected.
@@ -152,8 +172,10 @@ or re-exported. Imported methods become `isBuiltin` entries linked into the
 owner's method list so `obj.method()` resolves. Consequences for consumers:
 
 * Declaring a local of an imported struct allocates the recorded size and
-  **does not run field defaults** (they are not in the metadata). It starts
-  zeroed. Provide an exported `init` method.
+  **does not run explicit field initialisers** (they are not in the metadata):
+  scalar fields start zeroed, nested struct fields are allocated, and
+  `Vector`/`Map`/`bytes` fields start as empty handles. Provide an exported
+  `init` for the state an initialiser carried.
 * Field privacy **is** recorded (`:private`) and enforced on access.
 * Method privacy is **not** recorded — every imported method is callable.
 * `T*` and `T` handles work: a struct argument is already the object address.
@@ -213,7 +235,7 @@ half-written in the store.
 
 `./install.sh` builds the compiler, installs `/bin/paper`, and compiles every
 `math/*.paper`, `libs/*.paper`, `PaperWindow/*.paper` and
-`StringMath/*.paper` into `$PAPER_LIBDIR` (default `/lib/paper`) via:
+`StringMath/*.paper`, `Threads/*.paper` into `$PAPER_LIBDIR` (default `/lib/paper`) via:
 
 ```sh
 paper compile "$src" --library -o "$staging/$name.o"

@@ -5,7 +5,7 @@
 #   PAPER_BINDIR=... ./install.sh
 #   PAPER_LIBDIR=... ./install.sh
 #
-# Every library source in math/, libs/, PaperWindow/ and StringMath/ is compiled
+# Every library source in math/, libs/, PaperWindow/, StringMath/ and Threads/ is compiled
 # with --library and copied into the library store. The file basename without
 # .paper is the import name, which is why math/math.paper installs as
 # /lib/paper/math.o and is imported with <IMPORT>math<IMPORT>.
@@ -48,7 +48,7 @@ as_root install -d "$libdir"
 
 # Collect library sources from the bundled directories.
 sources=""
-for dir in math libs PaperWindow StringMath; do
+for dir in math libs PaperWindow StringMath Threads; do
     [ -d "$root/$dir" ] || continue
     for src in "$root/$dir"/*.paper; do
         [ -e "$src" ] || continue
@@ -83,7 +83,7 @@ if [ -d "$root/runtime" ]; then
     trap 'rm -rf "$staging"' EXIT INT TERM
     printf '==> building the Paper-hosted runtime\n'
     runtime_ok=1
-    for name in MainLib StdFileIO Rnd_O Vector; do
+    for name in MainLib StdFileIO Rnd_O Vector Maps; do
         if ! PAPER_LIBDIR="$staging" "$bindir/paper" compile \
             "$root/runtime/$name.paper" --library --runtime-symbols \
             -o "$staging/$name.o" >/dev/null 2>&1; then
@@ -94,10 +94,14 @@ if [ -d "$root/runtime" ]; then
     done
     if [ "$runtime_ok" -eq 1 ] && command -v ld >/dev/null 2>&1; then
         if ld -r -o "$staging/paper_runtime.o" "$staging/MainLib.o" \
-            "$staging/StdFileIO.o" "$staging/Rnd_O.o" "$staging/Vector.o"; then
+            "$staging/StdFileIO.o" "$staging/Rnd_O.o" "$staging/Vector.o" \
+            "$staging/Maps.o"; then
             as_root install -m 644 "$staging/paper_runtime.o" \
                 "$libdir/paper_runtime.o"
-            printf '    runtime/ -> %s/paper_runtime.o\n' "$libdir"
+            as_root install -m 644 "$staging/paper_runtime.o" \
+                "$bindir/paper_runtime.o"
+            printf '    runtime/ -> %s/paper_runtime.o (and next to the compiler)\n' \
+                "$libdir"
         fi
     fi
     rm -rf "$staging"

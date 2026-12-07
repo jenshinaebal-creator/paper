@@ -1,0 +1,66 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Vector<IMPORT>
+
+namespace shapes {
+    const int64 OFFSET = 10;
+
+    struct point {
+        int x;
+        int y;
+        function<int> total() {
+            return x + y + OFFSET;
+        }
+    }
+
+    private function<int> scale(int: value) {
+        return value * OFFSET;
+    };
+
+    function<int> add(int: a, int: b) {
+        return a + b + OFFSET;
+    };
+
+    function<int> scaled(int: value) {
+        return scale(value);
+    };
+
+    namespace detail {
+        function<int> negate(int: value) {
+            return -value;
+        };
+    }
+
+    function<int> total(Vector<point>: points) {
+        int sum = 0;
+        int i = 0;
+        while (i < points.length()) {
+            sum += points[i].total();
+            i += 1;
+        };
+        return sum;
+    };
+}
+
+namespace other {
+    function<int> add(int: a, int: b) {
+        return a - b;
+    };
+}
+
+function<void> main() {
+    print(shapes.add(1, 2));       // 13
+    print(other.add(7, 2));        // 5
+    print(shapes.OFFSET);          // 10
+    print(shapes.scaled(3));       // 30
+    print(shapes.detail.negate(4));// -4
+
+    shapes.point p;
+    p.x = 2;
+    p.y = 3;
+    print(p.total());              // 15
+
+    Vector<shapes.point> points;
+    points.append(p);
+    points.append(p);
+    print(shapes.total(points));   // 30
+};

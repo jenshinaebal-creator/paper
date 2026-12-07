@@ -1,0 +1,9 @@
+<IMPORT>MainLib<IMPORT>
+
+function<void> worker(int: value) {
+    print(value);
+};
+
+function<void> main() {
+    void* entry = worker;
+};

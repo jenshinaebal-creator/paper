@@ -1,0 +1,7 @@
+<IMPORT>MainLib<IMPORT>
+
+function<void> main() {
+    print("before");
+    panic("boom");
+    print("after");
+};

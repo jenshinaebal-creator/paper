@@ -1,0 +1,6 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>vecstrlib<IMPORT>
+
+function<void> main() {
+    print(vecstr_round("a,b,c"));
+};

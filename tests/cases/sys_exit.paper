@@ -1,0 +1,8 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Sys<IMPORT>
+
+function<void> main() {
+    print("before");
+    sys.exit(3);
+    print("after");
+};

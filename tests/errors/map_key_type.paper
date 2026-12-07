@@ -1,0 +1,7 @@
+<IMPORT>Maps<IMPORT>
+<IMPORT>MainLib<IMPORT>
+
+function<void> main() {
+    Map<string,int> m;
+    print(m[1]);
+};

@@ -1,0 +1,6 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>twolib.zzz<IMPORT>
+
+function<void> main() {
+    print(1);
+};

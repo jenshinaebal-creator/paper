@@ -5,6 +5,29 @@ function<void> lib_error(Ctx: c, string: path, int: line, int: col, string: mess
     u_file_error(c.fileName, line, col, "library '" + path + "': " + message);
 };
 
+// Metadata type lists are comma separated, but generic type names such as
+// Map<string,int64> carry their own comma. Split only at angle-bracket depth 0.
+function<Vector<string>> lib_split_types(string: text) {
+    Vector<string> parts;
+    bytes data = bytes_from_string(text);
+    int64 start = 0;
+    int depth = 0;
+    int64 index = 0;
+    while (index < data.length()) {
+        int ch = u_byte(data, index);
+        if (ch == 60) depth += 1;
+        else if (ch == 62) {
+            if (depth > 0) depth -= 1;
+        } else if (ch == 44 && depth == 0) {
+            parts.append(u_slice(data, start, index));
+            start = index + 1;
+        }
+        index += 1;
+    };
+    parts.append(u_slice(data, start, data.length()));
+    return parts;
+};
+
 function<int> lib_read_u16(Ctx: c, bytes: data, int64: offset, string: path,
                            int: line, int: col) {
     if (offset + 2 > data.length()) lib_error(c, path, line, col, "truncated ELF object");
@@ -213,7 +236,7 @@ function<LibraryInfo> lib_read_object(Ctx: c, string: path, string: expectedName
                           "malformed .paper_exports (line " + u_itoa(metadataLine) +
                               "): unknown return type '" + fn.retName + "'");
             if (tokens.length() == 4) {
-                Vector<string> params = u_split_on(tokens[3], 44);
+                Vector<string> params = lib_split_types(tokens[3]);
                 int64 p = 0;
                 while (p < params.length()) {
                     string typeName = u_trim(params[p]);
@@ -232,7 +255,7 @@ function<LibraryInfo> lib_read_object(Ctx: c, string: path, string: expectedName
                     p += 1;
                 };
             }
-            if (u_is_identifier(fn.name) == 0 || fn.name == "main")
+            if (u_is_qualified_identifier(fn.name) == 0 || fn.name == "main")
                 lib_error(c, path, line, col,
                           "malformed .paper_exports (line " + u_itoa(metadataLine) +
                               "): invalid function name");
@@ -249,7 +272,7 @@ function<LibraryInfo> lib_read_object(Ctx: c, string: path, string: expectedName
                               "): struct needs a name, kind and size");
             LibStruct structure;
             structure.name = tokens[1];
-            if (u_is_identifier(structure.name) == 0)
+            if (u_is_qualified_identifier(structure.name) == 0)
                 lib_error(c, path, line, col,
                           "malformed .paper_exports (line " + u_itoa(metadataLine) +
                               "): invalid struct name");
@@ -268,7 +291,7 @@ function<LibraryInfo> lib_read_object(Ctx: c, string: path, string: expectedName
             Vector<string> fieldSet;
             int64 t = 4;
             while (t < tokens.length()) {
-                Vector<string> specs = u_split_on(tokens[t], 44);
+                Vector<string> specs = lib_split_types(tokens[t]);
                 int64 s = 0;
                 while (s < specs.length()) {
                     string spec = specs[s];
@@ -340,7 +363,7 @@ function<LibraryInfo> lib_read_object(Ctx: c, string: path, string: expectedName
             constant.name = tokens[1];
             constant.typeName = tokens[2];
             constant.valueText = tokens[3];
-            if (u_is_identifier(constant.name) == 0)
+            if (u_is_qualified_identifier(constant.name) == 0)
                 lib_error(c, path, line, col,
                           "malformed .paper_exports (line " + u_itoa(metadataLine) +
                               "): invalid constant name");
@@ -359,7 +382,7 @@ function<LibraryInfo> lib_read_object(Ctx: c, string: path, string: expectedName
             method.owner = tokens[1];
             method.name = tokens[2];
             method.retName = tokens[3];
-            if (u_is_identifier(method.owner) == 0)
+            if (u_is_qualified_identifier(method.owner) == 0)
                 lib_error(c, path, line, col,
                           "malformed .paper_exports (line " + u_itoa(metadataLine) +
                               "): invalid method owner");
@@ -368,7 +391,7 @@ function<LibraryInfo> lib_read_object(Ctx: c, string: path, string: expectedName
                           "malformed .paper_exports (line " + u_itoa(metadataLine) +
                               "): invalid method name");
             if (tokens.length() == 5) {
-                Vector<string> params = u_split_on(tokens[4], 44);
+                Vector<string> params = lib_split_types(tokens[4]);
                 int64 p = 0;
                 while (p < params.length()) {
                     string typeName = u_trim(params[p]);
@@ -580,10 +603,24 @@ function<void> lib_resolve(Ctx: c, string: name, int: line, int: col) {
     lib_resolve_with(c, name, c.searchDirVec, line, col);
 };
 
-function<void> sema_install_library(Ctx: c, LibraryInfo: library, int: line, int: col) {
+function<bool> lib_matches_namespace(string: name, string: filter) {
+    if (filter == "") return true;
+    bytes data = bytes_from_string(name);
+    if (u_starts_with_at(data, 0, filter + ".") == 1) return true;
+    return false;
+};
+
+function<void> sema_install_library(Ctx: c, LibraryInfo: library, int: line, int: col,
+                                    string: filter) {
+    int matched = 0;
     int64 index = 0;
     while (index < library.funcs.length()) {
         LibFunc imported = library.funcs[index];
+        if (lib_matches_namespace(imported.name, filter) == 0) {
+            index += 1;
+            continue;
+        }
+        matched += 1;
         if (sema_func_find(c, imported.name).name != "")
             sema_error(c, line, col,
                        "function '" + imported.name + "' from library '" + library.name +
@@ -591,7 +628,7 @@ function<void> sema_install_library(Ctx: c, LibraryInfo: library, int: line, int
         Func fn;
         fn.name = imported.name;
         fn.ret = type_parse_name(c, imported.retName);
-        fn.asmName = "paper_fn_" + imported.name;
+        fn.asmName = "paper_fn_" + sema_symbol_name(imported.name);
         fn.mode = FN_BUILTIN;
         fn.line = line;
         fn.col = col;
@@ -609,6 +646,11 @@ function<void> sema_install_library(Ctx: c, LibraryInfo: library, int: line, int
     index = 0;
     while (index < library.structs.length()) {
         LibStruct imported = library.structs[index];
+        if (lib_matches_namespace(imported.name, filter) == 0) {
+            index += 1;
+            continue;
+        }
+        matched += 1;
         StructDef existing = sema_struct_find(c, imported.name);
         if (existing.name != "") {
             if (existing.isImported == 1)
@@ -649,6 +691,11 @@ function<void> sema_install_library(Ctx: c, LibraryInfo: library, int: line, int
     index = 0;
     while (index < library.methods.length()) {
         LibMethod imported = library.methods[index];
+        if (lib_matches_namespace(imported.owner, filter) == 0) {
+            index += 1;
+            continue;
+        }
+        matched += 1;
         StructDef owner = sema_struct_find(c, imported.owner);
         if (owner.name == "")
             sema_error(c, line, col,
@@ -668,7 +715,7 @@ function<void> sema_install_library(Ctx: c, LibraryInfo: library, int: line, int
         fn.owner = imported.owner;
         fn.isMethod = 1;
         fn.mode = FN_BUILTIN;
-        fn.asmName = "paper_m_" + imported.owner + "_" + imported.name;
+        fn.asmName = "paper_m_" + sema_symbol_name(imported.owner) + "_" + imported.name;
         fn.ret = type_parse_name(c, imported.retName);
         fn.line = line;
         fn.col = col;
@@ -688,6 +735,11 @@ function<void> sema_install_library(Ctx: c, LibraryInfo: library, int: line, int
     index = 0;
     while (index < library.consts.length()) {
         LibConst imported = library.consts[index];
+        if (lib_matches_namespace(imported.name, filter) == 0) {
+            index += 1;
+            continue;
+        }
+        matched += 1;
         if (sema_const_find(c, imported.name).ckind != 0 ||
             sema_func_find(c, imported.name).name != "")
             sema_error(c, line, col,
@@ -737,8 +789,14 @@ function<void> sema_install_library(Ctx: c, LibraryInfo: library, int: line, int
         ConstInfo converted =
             sema_convert_const(c, raw, typ, line, col, imported.name);
         converted.name = imported.name;
+        converted.ns = sema_parent_namespace(imported.name);
+        converted.isPrivate = 0;
         converted.typ = typ;
         c.constants.append(converted);
         index += 1;
     };
+    if (filter != "" && matched == 0)
+        sema_error(c, line, col,
+                   "library '" + library.name + "' has no exported namespace '" +
+                       filter + "'");
 };

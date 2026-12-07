@@ -1,0 +1,35 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Vector<IMPORT>
+
+namespace nslib {
+    const int64 SEED = 5;
+
+    struct pair {
+        int a;
+        int b;
+        function<int> total() {
+            return a + b + SEED;
+        }
+    }
+
+    function<int> add_seed(int: value) {
+        return value + SEED;
+    };
+
+    function<int> total(Vector<pair>: items) {
+        int sum = 0;
+        int i = 0;
+        while (i < items.length()) {
+            sum += items[i].total();
+            i += 1;
+        };
+        return sum;
+    };
+
+    function<pair> make(int: a, int: b) {
+        pair p;
+        p.a = a;
+        p.b = b;
+        return p;
+    };
+}

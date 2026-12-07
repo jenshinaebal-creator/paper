@@ -1,0 +1,18 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Vector<IMPORT>
+
+function<void> main() {
+    Vector<int> nums;
+    nums.append(1);
+    nums.append(2);
+    nums.append(3);
+    print(nums.length());
+    nums.pop();
+    print(nums.length());
+    print(nums[1]);
+    nums.clear();
+    print(nums.length());
+    nums.append(9);
+    print(nums[0]);
+    print(nums.length());
+};

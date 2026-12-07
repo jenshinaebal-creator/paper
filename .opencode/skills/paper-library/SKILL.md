@@ -1,6 +1,6 @@
 ---
 name: paper-library
-description: Build, export, test and ship a Paper library — one `.paper` file compiled to a relocatable `.o` with `paper compile --library`, imported by basename with `<IMPORT>Name<IMPORT>`. Use when packaging Paper code for reuse, designing an exported function/struct/class surface, embedding C or inline asm in a library, building dependency chains, writing a consumer executable, or debugging library name, metadata, link and import errors.
+description: Build, export, test and ship a Paper library — one `.paper` file compiled to a relocatable `.o` with `paper compile --library`, imported by basename with `<IMPORT>Name<IMPORT>`. Use when packaging Paper code for reuse, designing an exported function/struct/class surface (including namespace grouping), embedding C or inline asm in a library, building dependency chains, writing a consumer executable, or debugging library name, metadata, link and import errors.
 ---
 
 # Paper libraries
@@ -12,14 +12,25 @@ consumer writes `<IMPORT>Name<IMPORT>` and the compiler reads `Name.o`'s
 
 The deal:
 
-* **Everything public.** Every non-builtin function in the file is exported.
-  There is no private function, no namespace, no dead-code strip.
+* **Public by default; private namespace members stay private.** Every public
+  non-builtin function is exported. `namespace Name` groups names as
+  `Name.fn` / `Name.Type`; `private` namespace members and private types are
+  omitted from metadata. No dead-code strip.
 * **Import name = object basename.** `geo.paper` → `geo.o` → `<IMPORT>geo<IMPORT>`.
+  `<IMPORT>geo.Space<IMPORT>` imports only the `Space` namespace subtree.
 * **No `main`.** Library mode rejects it; zero functions is legal but pointless.
-* **Runtime is not linked.** The `.o` keeps `paper_*` runtime symbols undefined
-  until a consumer executable links against it.
-* **Rebuild after compiler changes.** Metadata is `paperlib 2`; objects from
-  older builds are rejected at import.
+* **Runtime is not linked.** The `.o` keeps runtime calls (`paper_print`,
+  `paper_string_split`, `paper_vec_*`, …) undefined until a consumer executable
+  links against it. A library may call any runtime builtin — `print`, `str`,
+  `string_split`, `panic`, `file.read_all`, … — with the matching `<IMPORT>` in
+  the library; the consumer's runtime resolves them.
+* **Runtime errors name the producer.** Codegen writes `paper_src_file`/
+  `paper_src_line` before each statement, so an abort inside library code prints
+  `(lib.paper:line)` using the path recorded when the library was compiled, not
+  the consumer's call site. Those globals are common symbols shared at link.
+* **Rebuild after compiler changes.** Producers emit `paperlib 2`; readers also
+  accept `paperlib 1` (without constants), and unknown metadata keys are hard
+  import errors.
 
 Language syntax: see the `paper` skill. This skill covers the packaging layer.
 
@@ -92,25 +103,32 @@ function<int> main() {
 ## Golden rules
 
 1. **Name the file for the import.** Basename must be a Paper identifier and
-   must not be `MainLib`, `StdFileIO`, `Rnd_O`, `Vector`, `assembly`. The compiler
-   refuses reserved names.
-2. **Prefix public functions.** `math_abs`, `geo_sum`, `json_parse` — because
-   every function is exported and a clash with a consumer or another library is
-   a hard `duplicate function` error. Struct/class names collide the same way.
-3. **No `main`, no top-level statements.** Only imports, functions, structs and
-   classes. Shared state lives in struct/class instances passed as handles.
-4. **Struct/class layout is exported; field defaults are not.** A consumer's
-   `Vec2 v;` starts zeroed even when the library declared defaults. Provide an
-   exported `init(...)` method instead of trusting defaults across the boundary.
+   must not be `MainLib`, `StdFileIO`, `Rnd_O`, `Sys`, `Vector`, `Maps` or
+   `assembly`. The compiler refuses reserved names.
+2. **Namespace the public API.** Put related exports in `namespace geo` and
+   consumers call `geo.sum`, `geo.Doc`; freestanding names should still be
+   prefixed (`geo_sum`). Everything is exported and a clash with a consumer or
+   another library is a hard `duplicate function` error.
+3. **No `main`, no top-level statements.** Imports, functions, structs,
+   classes, `const` and `namespace` blocks only. Shared state lives in
+   struct/class instances passed as handles.
+4. **Struct/class layout is exported; explicit field initialisers are not.** A
+   consumer's `Vec2 v;` zeroes scalar fields even when the library declared a
+   default, and recursively allocates nested struct fields. `Vector`/`Map`/
+   `bytes` fields are created empty by the consumer's allocation, never left as
+   zero handles. Provide an exported `init(...)` for the state an initialiser
+   carried and for invariants.
 5. **Field privacy is exported; method privacy is not.** Imported private fields
    stay private. Every imported method is callable from outside.
-6. **Methods resolve through their owning type in source** (`v.sum()`), but
-   metadata records them twice: as `fn` lines with the hidden `this` as the
-   first parameter type, and as `method` lines without it. Their symbols are
-   `paper_m_<Type>_<name>`, so two types can both define `push`.
+6. **Methods resolve through their owning type in source** (`v.sum()`).
+   Metadata records each method once, as a `method` line without the hidden
+   `this`; method bodies are not exported as global `fn` entries. Their symbols
+   are `paper_m_<Type>_<name>`, so two types can both define `push`. Qualified
+   owners mangle dots to underscores (`paper_m_ns_T_sum`).
 7. **Direct imports only are visible.** A → B → C: A's consumer can import A and
    call A's functions; to call C's functions it also writes `<IMPORT>C<IMPORT>`.
-   The C object still links transitively through B.
+   `<IMPORT>A.Space<IMPORT>` installs only the `Space` subtree of A; a filter
+   matching nothing is an error. The C object still links transitively through B.
 8. **C and inline asm work in libraries.** The C bridge is merged with `ld -r`
    into the same `.o`, wrapper symbols are prefixed `paper_cwrap_<Library>_…`,
    and every `<C_LIB>` becomes `clib` metadata so the consumer links it without
@@ -178,17 +196,24 @@ method Vec2 sum int64
 method Stack push int64
 ```
 
-* Every non-builtin function is recorded as `fn` — including methods, whose
-  hidden `this` is the first parameter type. `method` lines repeat the callable
-  signature without `this` and bind it to the owning struct.
+* Every public non-builtin function is recorded once as an `fn` entry.
+  Namespaced declarations are recorded qualified (`fn math.abs ...`); methods
+  appear only as `method` lines, binding the callable signature to the owning
+  struct. `private` namespace functions/constants/types are omitted from
+  metadata.
 * `const <name> <type> <value>` exports compile-time constants (version 2).
   Values are decimal for bool/char/integers, `0x`+16 hex digits for double, hex
   bytes for string (`-` = empty). The consumer inlines them; there is no symbol.
+  Private constants are omitted.
 * `struct` records size and every field offset, so the consumer allocates the
   same layout; `dynamic` fields take 16 bytes, other fields 8. Struct fields may
-  refer to the same struct (`Node next`) or another imported struct.
+  refer to the same struct (`Node next`) or another imported struct. Private
+  namespace structs/classes are omitted, and public signatures cannot reference
+  them.
 * `Vector<Name>` is a valid metadata type and the consumer installs the
-  imported struct before checking it.
+  imported struct before checking it. `Map<K,V>` is valid too; because the
+  spelling contains a comma, metadata parameter and field lists are split only
+  at angle-bracket depth 0.
 * `clib` lines are C libraries the consumer link line must include.
 * Unknown keys, duplicate structs/methods/constants, unaligned sizes and
   out-of-bounds offsets are hard import errors.
@@ -209,6 +234,10 @@ Ship a library only when all of these pass:
       `'main' is not allowed in a library` (negative test).
 - [ ] A consumer imports the library and calls every exported function and
       method — including a struct passed to a `T*` parameter.
+- [ ] Runtime builtins used by the library (`str`, the `string_*` helpers,
+      `string_split`, `panic`, `file.read_all`, …) resolve at consumer link.
+- [ ] A `panic` or runtime check inside the library reports the library's own
+      `path:line`, not the consumer's.
 - [ ] C-backed library: consumer links without the original header, `nm` shows
       the prefixed `paper_cwrap_<Library>_<name>` wrapper, `clib` present.
 - [ ] Dependency library: consumer imports the top library only and runs;
@@ -222,7 +251,7 @@ Ship a library only when all of these pass:
 | Symptom | Cause / fix |
 |---|---|
 | `cannot find Paper library 'x.o'` | Wrong basename, missing `PAPER_LIBDIR`/`PAPER_LIBPATH`, or `-o Renamed.o` renamed it — import must match. |
-| `'main' is not allowed in a library` | Delete `main`; libraries export functions only. |
+| `'main' is not allowed in a library; libraries export functions only` | Delete `main`; libraries export functions only. |
 | `library name 'Vector' is reserved` | Rename the source and the import. |
 | `library output name 'bad-name' is not a valid Paper identifier` | File basename must be a Paper identifier. |
 | `duplicate function 'x' (conflicts with an imported or runtime library function)` | Prefix the library's exported names. |

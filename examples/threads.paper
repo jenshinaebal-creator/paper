@@ -1,0 +1,20 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Threads<IMPORT>
+
+// A thread entry point is a zero-argument function<void> passed by name.
+function<void> worker() {
+    int i = 0;
+    while (i < 3) {
+        print("worker " + i);
+        i += 1;
+    };
+}
+
+function<int> main() {
+    Threads.Thread t;
+    int rc = t.start(worker);
+    t.lock();                 // wait until worker returns
+    print("start=" + rc);     // 0
+    print(t.isRunning());     // false
+    return 0;
+};

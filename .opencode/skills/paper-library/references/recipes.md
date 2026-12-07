@@ -136,8 +136,7 @@ private Vector<int64> items;
 private int64 count = 0;
 
 public function<void> init() {
-    Vector<int64> fresh;
-    items = fresh;
+    items.clear();
     count = 0;
 }
 
@@ -148,7 +147,9 @@ public function<void> push(int64: value) {
 
 public function<int64> pop() {
     count = count - 1;
-    return items[count];
+    int64 value = items[count];
+    items.pop();
+    return value;
 }
 
 public function<int64> size() {
@@ -181,9 +182,12 @@ function<int> main() {
 };
 ```
 
-`init` is mandatory before `push`: a vector field on a consumer-allocated
-object starts as a zero handle, and using it aborts. Exporting `init` rather
-than relying on a field initializer is the pattern that makes this safe.
+`init` is not needed to make `items` usable: the consumer's allocation
+synthesizes empty `Vector`/`Map`/`bytes` fields and recursively allocates nested
+structs, so `push` would work on a fresh object without `init`. What does not
+cross the boundary is an explicit field initialiser — a library's
+`int64 count = 5;` arrives as `0` in the consumer. Export `init` for that state
+and for invariants, not to repair a zero vector handle.
 
 ## 4. C-backed library — bridge merged, `clib` metadata
 
@@ -207,7 +211,7 @@ function<double> cmath_abs(double: x) {
 
 ```sh
 paper compile cmathlib.paper --library
-readelf -p .paper_exports cmathlib.o
+readelf -p .paper_exports "$PAPER_LIBDIR/cmathlib.o"
 ```
 
 ```text
@@ -232,7 +236,7 @@ function<int> main() {
 ```
 
 ```sh
-nm -g cmathlib.o | grep cwrap     # paper_cwrap_cmathlib_sqrt
+nm -g "$PAPER_LIBDIR/cmathlib.o" | grep cwrap   # paper_cwrap_cmathlib_sqrt
 ```
 
 The merged bridge keeps the C symbol (`sqrt`) undefined in the `.o`; `clib m`
@@ -446,14 +450,19 @@ declaring compilation unit. Always export `init`.
 
 ## 10. Bundled-library conventions to copy
 
-* `math/math.paper`: every export is `math_`-prefixed, every function is pure,
-  no C, documented edge cases instead of NaN/abort.
-* `PaperWindow/PaperWindow.paper`: exports `struct Mouse` + `class PaperWindow`,
-  all state in instance fields (no globals), `init` returns `bool`, `Close` is
-  idempotent, C flags travel as `clib -l:libX11.so.6`.
-* `StringMath/StringMath.paper`: method-only class (`strmath`) with an empty
-  layout recorded as 8 bytes; two embedded C helpers read a byte and copy a
-  range because Paper cannot index a `string*`; no `clib`; exported ranges are
+* `math/math.paper`: every export is inside `namespace math` (`math.abs`,
+  `math.sqrt`), every function is pure, no C, documented edge cases instead of
+  NaN/abort.
+* `PaperWindow/PaperWindow.paper`: exports `PaperWindow.Mouse` +
+  `PaperWindow.Window`, all state in instance fields (no globals), `init`
+  returns `bool`, `Close` is idempotent, C flags travel as
+  `clib -l:libX11.so.6`.
+* `Threads/Threads.paper`: C-backed class (`Threads.Thread`) whose metadata
+  records `clib pthread` and whose methods drive embedded pthread calls.
+* `StringMath/StringMath.paper`: method-only class (`StringMath.strmath`) with
+  an empty layout recorded as 8 bytes; two embedded C helpers read a byte and
+  copy a range because Paper cannot index a `string*`; no `clib`; exported
+  ranges are
   half-open and clamped, missing bytes return `-1`, and the consumer only
   instantiates the class and calls methods.
 * `tests/libs/cmathlib.paper`: C declarations hidden behind Paper wrappers,

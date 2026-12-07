@@ -1,0 +1,40 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Vector<IMPORT>
+
+// A Vector is a shared handle: the callee reads the caller's storage.
+function<void> dump(Vector<int>: values) {
+    for (int value in values) {
+        print(value);
+    };
+};
+
+function<int> main() {
+    Vector<int> numbers;
+    numbers.append(2);
+    numbers.append(4);
+    numbers.append(6);
+    numbers[1] = 40;          // in-range write replaces an element
+    numbers[4] = 80;          // out-of-range write grows and zero-fills the gap
+
+    print(numbers.length());  // 5
+    dump(numbers);            // 2 40 6 0 80
+
+    numbers.pop();            // removes the last element
+    print(numbers.length());  // 4
+    numbers.pop();
+    dump(numbers);            // 2 40 6 0
+
+    numbers.clear();
+    print(numbers.length());  // 0
+    numbers.append(9);
+    print(numbers[0]);        // 9
+
+    numbers.insert(0, 1);     // insert before index 0
+    numbers.insert(numbers.length(), 5);
+    dump(numbers);            // 1 9 5
+    numbers.remove(1);        // delete the middle element
+    print(numbers.length());  // 2
+    numbers.reverse();
+    dump(numbers);            // 5 1
+    return 0;
+};

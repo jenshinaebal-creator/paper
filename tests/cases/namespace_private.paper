@@ -1,0 +1,47 @@
+<IMPORT>MainLib<IMPORT>
+
+namespace a {
+    private const int64 SECRET = 5;
+
+    private struct hidden {
+        int value = 2;
+        function<int> get() {
+            return value + int: SECRET;
+        }
+    }
+
+    private function<int> raw(int: value) {
+        return value + int: SECRET;
+    };
+
+    public function<int> exposed() {
+        hidden h;
+        return raw(1) + h.get();
+    };
+
+    namespace b {
+        function<int> child() {
+            return raw(2) + int: SECRET;
+        };
+
+        private namespace inner {
+            const int64 LOCAL = 1;
+            function<int> hidden() {
+                return int: LOCAL;
+            };
+            public function<int> exposed() {
+                return hidden() + 1;
+            };
+        }
+
+        function<int> viaInner() {
+            return inner.exposed() + 1;
+        };
+    }
+}
+
+function<void> main() {
+    print(a.exposed());
+    print(a.b.child());
+    print(a.b.viaInner());
+};

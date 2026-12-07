@@ -41,6 +41,12 @@ function<string> gen_label(Ctx: c, string: prefix) {
     return label;
 };
 
+function<void> gen_emit_site(Ctx: c, int: line) {
+    if (c.sourceFileLabel == "") return;
+    if (line <= 0) return;
+    gen_o(c, "mov qword ptr [rip+paper_src_line], " + u_itoa(line));
+};
+
 function<void> gen_o(Ctx: c, string: line) {
     c.bodyBuf.append_string("    ");
     c.bodyBuf.append_string(line);
@@ -71,6 +77,19 @@ function<StructDef> gen_struct_info(Ctx: c, string: name) {
 function<void> gen_assign_slots(Ctx: c, Node: stmt) {
     if (stmt.kind == N_VARDECL) {
         stmt.var.slot = gen_alloc_slot(c, stmt.declType);
+        return;
+    }
+    if (stmt.kind == N_FOR) {
+        if (stmt.a.kind == N_VARDECL)
+            stmt.a.var.slot = gen_alloc_slot(c, stmt.a.declType);
+        gen_assign_slots(c, stmt.kids[0]);
+        return;
+    }
+    if (stmt.kind == N_FORIN) {
+        stmt.var.slot = gen_alloc_slot(c, stmt.declType);
+        stmt.nums.append(gen_alloc_slot(c, type_int64()));
+        stmt.nums.append(gen_alloc_slot(c, type_int64()));
+        gen_assign_slots(c, stmt.b);
         return;
     }
     if (stmt.kind == N_BLOCK) {
@@ -277,6 +296,15 @@ function<void> gen_emit_field_defaults(Ctx: c, Type: typ, int: slot) {
             index += 1;
             continue;
         }
+        if (field.typ.kind == T_MAP && field.init.kind == 0) {
+            int mapSlot = gen_alloc_slot(c, type_int64());
+            gen_emit_map_create(c, field.typ, mapSlot);
+            gen_o(c, "mov rcx, qword ptr " + gen_mem(slot));
+            gen_o(c, "mov rax, qword ptr " + gen_mem(mapSlot));
+            gen_o(c, "mov qword ptr [rcx+" + u_itoa(offset) + "], rax");
+            index += 1;
+            continue;
+        }
         if (field.typ.kind == T_BYTES && field.init.kind == 0) {
             gen_o(c, "xor edi, edi");
             gen_runtime_call(c, "paper_bytes_alloc");
@@ -349,7 +377,26 @@ function<void> gen_emit_index_store(Ctx: c, Node: target, Node: value) {
 
     gen_o(c, "mov rsi, qword ptr [rsp+" + u_itoa(valueBytes) + "]");
     gen_o(c, "mov rdi, qword ptr [rsp+" + u_itoa(valueBytes + 8) + "]");
+    string storeSlow = gen_label(c, "vecstore_slow");
+    string storeDone = gen_label(c, "vecstore_done");
+    gen_o(c, "test rdi, rdi");
+    gen_o(c, "jz " + storeSlow);
+    gen_o(c, "mov rdx, qword ptr [rdi]");
+    gen_o(c, "cmp rsi, rdx");
+    gen_o(c, "jae " + storeSlow);
+    gen_o(c, "mov rax, qword ptr [rdi+24]");
+    int storeSize = type_size(element);
+    if (storeSize == 1) {
+    } else if (storeSize == 2) gen_o(c, "shl rsi, 1");
+    else if (storeSize == 4) gen_o(c, "shl rsi, 2");
+    else if (storeSize == 8) gen_o(c, "shl rsi, 3");
+    else if (storeSize == 16) gen_o(c, "shl rsi, 4");
+    else gen_o(c, "imul rsi, rsi, " + u_itoa(storeSize));
+    gen_o(c, "add rax, rsi");
+    gen_o(c, "jmp " + storeDone);
+    gen_o(c, storeSlow + ":");
     gen_runtime_call(c, "paper_vec_extend");
+    gen_o(c, storeDone + ":");
     gen_o(c, "mov r10, rax");
     if (element.kind == T_DYNAMIC) {
         gen_o(c, "mov rax, qword ptr [rsp]");
@@ -379,8 +426,29 @@ function<void> gen_emit_vector_append(Ctx: c, Node: expr) {
     gen_push_value(c, element);
 
     gen_o(c, "mov rdi, qword ptr [rsp+" + u_itoa(valueBytes) + "]");
+    string pushSlow = gen_label(c, "vecpush_slow");
+    string pushDone = gen_label(c, "vecpush_done");
+    gen_o(c, "test rdi, rdi");
+    gen_o(c, "jz " + pushSlow);
+    gen_o(c, "mov rsi, qword ptr [rdi]");
+    gen_o(c, "cmp rsi, qword ptr [rdi+8]");
+    gen_o(c, "jae " + pushSlow);
+    gen_o(c, "lea r10, [rsi+1]");
+    gen_o(c, "mov qword ptr [rdi], r10");
+    int pushSize = type_size(element);
+    if (pushSize == 1) {
+    } else if (pushSize == 2) gen_o(c, "shl rsi, 1");
+    else if (pushSize == 4) gen_o(c, "shl rsi, 2");
+    else if (pushSize == 8) gen_o(c, "shl rsi, 3");
+    else if (pushSize == 16) gen_o(c, "shl rsi, 4");
+    else gen_o(c, "imul rsi, rsi, " + u_itoa(pushSize));
+    gen_o(c, "mov r10, qword ptr [rdi+24]");
+    gen_o(c, "add r10, rsi");
+    gen_o(c, "jmp " + pushDone);
+    gen_o(c, pushSlow + ":");
     gen_runtime_call(c, "paper_vec_push");
     gen_o(c, "mov r10, rax");
+    gen_o(c, pushDone + ":");
     if (element.kind == T_DYNAMIC) {
         gen_o(c, "mov rax, qword ptr [rsp]");
         gen_o(c, "mov rdx, qword ptr [rsp+8]");
@@ -394,6 +462,49 @@ function<void> gen_emit_vector_append(Ctx: c, Node: expr) {
     gen_o(c, "add rsp, " + u_itoa(valueBytes + 8));
     c.stackWords = c.stackWords - valueWords - 1;
     gen_store_through(c, element, "r10");
+};
+
+function<void> gen_emit_vector_insert(Ctx: c, Node: expr) {
+    Type element = expr.a.typ.elem;
+    int valueWords = gen_word_count(element);
+    int valueBytes = valueWords * 8;
+
+    gen_emit_expr(c, expr.a);
+    gen_o(c, "push rax");
+    c.stackWords = c.stackWords + 1;
+    gen_emit_expr(c, expr.b);
+    gen_o(c, "push rax");
+    c.stackWords = c.stackWords + 1;
+    gen_emit_expr(c, expr.kids[0]);
+    gen_push_value(c, element);
+
+    gen_o(c, "mov rdi, qword ptr [rsp+" + u_itoa(valueBytes + 8) + "]");
+    gen_o(c, "mov rsi, qword ptr [rsp+" + u_itoa(valueBytes) + "]");
+    gen_runtime_call(c, "paper_vec_insert");
+    gen_o(c, "mov r10, rax");
+    if (element.kind == T_DYNAMIC) {
+        gen_o(c, "mov rax, qword ptr [rsp]");
+        gen_o(c, "mov rdx, qword ptr [rsp+8]");
+    } else if (element.kind == T_FLOAT32) {
+        gen_o(c, "movss xmm0, dword ptr [rsp]");
+    } else if (element.kind == T_FLOAT64) {
+        gen_o(c, "movsd xmm0, qword ptr [rsp]");
+    } else {
+        gen_o(c, "mov rax, qword ptr [rsp]");
+    }
+    gen_o(c, "add rsp, " + u_itoa(valueBytes + 16));
+    c.stackWords = c.stackWords - valueWords - 2;
+    gen_store_through(c, element, "r10");
+};
+
+function<void> gen_emit_vector_remove(Ctx: c, Node: expr) {
+    gen_emit_expr(c, expr.a);
+    gen_o(c, "push rax");
+    c.stackWords = c.stackWords + 1;
+    gen_emit_expr(c, expr.b);
+    gen_o(c, "mov rsi, rax");
+    gen_pop_scalar(c, "rdi");
+    gen_runtime_call(c, "paper_vec_remove");
 };
 
 function<void> gen_emit_struct_index_update(Ctx: c, Node: expr) {
@@ -434,6 +545,134 @@ function<void> gen_emit_struct_index_update(Ctx: c, Node: expr) {
         gen_o(c, "mov rdx, qword ptr " + gen_mem(valueSlot));
     }
     gen_runtime_call(c, expr.fn.asmName);
+};
+
+function<int> gen_map_key_kind(Type: key) {
+    if (key.kind == T_STRING) return 1;
+    if (key.kind == T_DYNAMIC) return 2;
+    return 0;
+};
+
+function<int> gen_stage_value(Ctx: c, Type: typ, Node: expr) {
+    int slot = gen_alloc_slot(c, typ);
+    gen_emit_expr(c, expr);
+    gen_store(c, typ, slot);
+    return slot;
+};
+
+function<void> gen_emit_map_create(Ctx: c, Type: mapType, int: slot) {
+    gen_o(c, "mov edi, " + u_itoa(type_size(mapType.key)));
+    gen_o(c, "mov esi, " + u_itoa(type_size(mapType.elem)));
+    gen_o(c, "mov edx, " + u_itoa(gen_map_key_kind(mapType.key)));
+    gen_runtime_call(c, "paper_map_create");
+    gen_o(c, "mov qword ptr " + gen_mem(slot) + ", rax");
+};
+
+function<void> gen_emit_map_literal(Ctx: c, Node: expr) {
+    Type mapType = expr.typ;
+    int mapSlot = gen_alloc_slot(c, type_int64());
+    gen_emit_map_create(c, mapType, mapSlot);
+    int64 index = 0;
+    while (index < expr.kids.length()) {
+        int keySlot = gen_stage_value(c, mapType.key, expr.kids[index]);
+        int valueSlot = gen_stage_value(c, mapType.elem, expr.kids[index + 1]);
+        gen_o(c, "mov rdi, qword ptr " + gen_mem(mapSlot));
+        gen_o(c, "lea rsi, " + gen_mem(keySlot));
+        gen_o(c, "lea rdx, " + gen_mem(valueSlot));
+        gen_runtime_call(c, "paper_map_set");
+        index += 2;
+    };
+    gen_o(c, "mov rax, qword ptr " + gen_mem(mapSlot));
+};
+
+function<void> gen_emit_map_index(Ctx: c, Node: expr) {
+    Type mapType = expr.a.typ;
+    int mapSlot = gen_stage_value(c, mapType, expr.a);
+    int keySlot = gen_stage_value(c, mapType.key, expr.b);
+    if (expr.kids.length() == 0) {
+        gen_o(c, "mov rdi, qword ptr " + gen_mem(mapSlot));
+        gen_o(c, "lea rsi, " + gen_mem(keySlot));
+        gen_o(c, "mov edx, " + u_itoa(gen_map_key_kind(mapType.elem)));
+        gen_runtime_call(c, "paper_map_value");
+        gen_load_through(c, mapType.elem, "rax");
+        return;
+    }
+    int valueSlot = gen_stage_value(c, mapType.elem, expr.kids[0]);
+    gen_o(c, "mov rdi, qword ptr " + gen_mem(mapSlot));
+    gen_o(c, "lea rsi, " + gen_mem(keySlot));
+    gen_o(c, "lea rdx, " + gen_mem(valueSlot));
+    gen_runtime_call(c, "paper_map_set");
+    gen_load(c, mapType.elem, valueSlot);
+};
+
+function<void> gen_emit_map_index_update(Ctx: c, Node: expr) {
+    Type mapType = expr.a.typ;
+    Type element = expr.elemType;
+    Type keyType = mapType.key;
+    int mapSlot = gen_alloc_slot(c, type_int64());
+    int keySlot = gen_alloc_slot(c, keyType);
+    int tempSlot = gen_alloc_slot(c, element);
+    int valueSlot = gen_alloc_slot(c, element);
+    expr.var.slot = tempSlot;
+
+    gen_emit_expr(c, expr.a);
+    gen_o(c, "mov qword ptr " + gen_mem(mapSlot) + ", rax");
+    gen_emit_expr(c, expr.b);
+    gen_store(c, keyType, keySlot);
+
+    gen_o(c, "mov rdi, qword ptr " + gen_mem(mapSlot));
+    gen_o(c, "lea rsi, " + gen_mem(keySlot));
+    gen_o(c, "mov edx, " + u_itoa(gen_map_key_kind(element)));
+    gen_runtime_call(c, "paper_map_value");
+    gen_load_through(c, element, "rax");
+    gen_store(c, element, tempSlot);
+
+    gen_emit_expr(c, expr.kids[0]);
+    gen_store(c, element, valueSlot);
+
+    gen_o(c, "mov rdi, qword ptr " + gen_mem(mapSlot));
+    gen_o(c, "lea rsi, " + gen_mem(keySlot));
+    gen_o(c, "lea rdx, " + gen_mem(valueSlot));
+    gen_runtime_call(c, "paper_map_set");
+    gen_load(c, element, valueSlot);
+};
+
+function<void> gen_emit_map_method(Ctx: c, Node: expr) {
+    Type mapType = expr.a.typ;
+    if (expr.kind == N_MAPLENGTH) {
+        gen_emit_expr(c, expr.a);
+        gen_o(c, "mov rdi, rax");
+        gen_runtime_call(c, "paper_map_length");
+        return;
+    }
+    int mapSlot = gen_stage_value(c, mapType, expr.a);
+    int keySlot = gen_stage_value(c, mapType.key, expr.b);
+    if (expr.kind == N_MAPFIND) {
+        gen_o(c, "mov rdi, qword ptr " + gen_mem(mapSlot));
+        gen_o(c, "lea rsi, " + gen_mem(keySlot));
+        gen_runtime_call(c, "paper_map_find");
+        return;
+    }
+    if (expr.kind == N_MAPHAS) {
+        gen_o(c, "mov rdi, qword ptr " + gen_mem(mapSlot));
+        gen_o(c, "lea rsi, " + gen_mem(keySlot));
+        gen_runtime_call(c, "paper_map_has");
+        return;
+    }
+    if (expr.kind == N_MAPGET) {
+        gen_o(c, "mov rdi, qword ptr " + gen_mem(mapSlot));
+        gen_o(c, "lea rsi, " + gen_mem(keySlot));
+        gen_o(c, "mov edx, " + u_itoa(gen_map_key_kind(mapType.elem)));
+        gen_runtime_call(c, "paper_map_value");
+        gen_load_through(c, mapType.elem, "rax");
+        return;
+    }
+    int valueSlot = gen_stage_value(c, mapType.elem, expr.kids[0]);
+    gen_o(c, "mov rdi, qword ptr " + gen_mem(mapSlot));
+    gen_o(c, "lea rsi, " + gen_mem(keySlot));
+    gen_o(c, "lea rdx, " + gen_mem(valueSlot));
+    gen_runtime_call(c, "paper_map_set");
+    gen_load(c, mapType.elem, valueSlot);
 };
 
 function<void> gen_emit_inline_asm(Ctx: c, string: text) {
@@ -523,9 +762,74 @@ function<void> gen_emit_string_concat(Ctx: c, Node: expr) {
     gen_runtime_call(c, "paper_str_concat");
 };
 
+function<int> gen_is_simple_value(Ctx: c, Node: expr) {
+    if (expr.kind == N_INTLIT || expr.kind == N_FLOATLIT || expr.kind == N_BOOLLIT ||
+        expr.kind == N_CHARLIT || expr.kind == N_VAR)
+        return 1;
+    if (expr.kind == N_MEMBER) return gen_is_simple_value(c, expr.a);
+    if (expr.kind == N_CAST) return gen_is_simple_value(c, expr.a);
+    if (expr.kind == N_UNARY)
+        return gen_is_simple_value(c, expr.a);
+    return 0;
+};
+
+function<int> gen_integer_node(Node: expr) {
+    return expr.typ.kind == T_INT8 || expr.typ.kind == T_INT16 ||
+           expr.typ.kind == T_INT32 || expr.typ.kind == T_INT64 ||
+           expr.typ.kind == T_CHAR || expr.typ.kind == T_BOOL;
+};
+
+function<void> gen_emit_int_literal(Ctx: c, int64: value) {
+    gen_o(c, "movabs rax, " + u_itoa(value));
+};
+
+function<int> gen_fold_binary(Ctx: c, Node: expr) {
+    if (expr.a.kind != N_INTLIT || expr.b.kind != N_INTLIT) return 0;
+    if (gen_integer_node(expr.a) == 0 || gen_integer_node(expr.b) == 0) return 0;
+    int64 a = expr.a.ival;
+    int64 b = expr.b.ival;
+    string op = expr.s;
+    int64 result = 0;
+    int isBool = 0;
+    if (op == "+") result = a + b;
+    else if (op == "-") result = a - b;
+    else if (op == "*") result = a * b;
+    else if (op == "/") {
+        if (b == 0 || (a == -9223372036854775807 - 1 && b == -1)) return 0;
+        result = a / b;
+    } else if (op == "%") {
+        if (b == 0 || (a == -9223372036854775807 - 1 && b == -1)) return 0;
+        result = a % b;
+    } else if (op == "&") result = a & b;
+    else if (op == "|") result = a | b;
+    else if (op == "^") result = a ^ b;
+    else if (op == "<<") result = a << (b & 63);
+    else if (op == ">>") result = a >> (b & 63);
+    else if (op == "==" || op == "!=" || op == "<" || op == ">" || op == "<=" ||
+             op == ">=") {
+        int truth = 0;
+        if (op == "==") truth = a == b;
+        else if (op == "!=") truth = a != b;
+        else if (op == "<") truth = a < b;
+        else if (op == ">") truth = a > b;
+        else if (op == "<=") truth = a <= b;
+        else truth = a >= b;
+        result = truth;
+        isBool = 1;
+    } else return 0;
+    if (isBool == 1) {
+        if (result == 0) gen_o(c, "xor eax, eax");
+        else gen_o(c, "mov eax, 1");
+    } else {
+        gen_emit_int_literal(c, result);
+    }
+    return 1;
+};
+
 function<void> gen_emit_binary(Ctx: c, Node: expr) {
     string op = expr.s;
     Type typ = expr.a.typ;
+    if (op != "&&" && op != "||" && gen_fold_binary(c, expr) == 1) return;
 
     if (op == "&&" || op == "||") {
         string shortLabel = gen_label(c, "logic");
@@ -594,8 +898,12 @@ function<void> gen_emit_binary(Ctx: c, Node: expr) {
     }
 
     int isFloat = type_is_float(typ);
+    int rhsSimple = 0;
+    if (isFloat == 0 && typ.kind != T_DYNAMIC && type_is_string_like(typ) == 0)
+        rhsSimple = gen_is_simple_value(c, expr.b);
     gen_emit_expr(c, expr.a);
-    gen_push_value(c, expr.a.typ);
+    if (rhsSimple == 1) gen_o(c, "mov r11, rax");
+    else gen_push_value(c, expr.a.typ);
     gen_emit_expr(c, expr.b);
 
     if (isFloat == 1) {
@@ -637,11 +945,13 @@ function<void> gen_emit_binary(Ctx: c, Node: expr) {
         return;
     }
 
-    gen_pop_scalar(c, "r10");
+    string leftReg = "r10";
+    if (rhsSimple == 1) leftReg = "r11";
+    else gen_pop_scalar(c, "r10");
 
     if (op == "==" || op == "!=" || op == "<" || op == ">" || op == "<=" ||
         op == ">=") {
-        gen_o(c, "cmp r10, rax");
+        gen_o(c, "cmp " + leftReg + ", rax");
         if (op == "==") gen_o(c, "sete al");
         else if (op == "!=") gen_o(c, "setne al");
         else if (op == "<") gen_o(c, "setl al");
@@ -652,6 +962,39 @@ function<void> gen_emit_binary(Ctx: c, Node: expr) {
         return;
     }
 
+    int64 divConst = 0;
+    if (expr.b.kind == N_INTLIT && expr.b.ival > 0 &&
+        (expr.b.ival & (expr.b.ival - 1)) == 0)
+        divConst = expr.b.ival;
+    if ((op == "/" || op == "%") && divConst > 0) {
+        int shift = 0;
+        int64 step = 1;
+        while (step < divConst) {
+            step = step * 2;
+            shift += 1;
+        };
+        if (op == "/") {
+            gen_o(c, "mov rax, " + leftReg);
+            gen_o(c, "mov rcx, rax");
+            gen_o(c, "sar rcx, 63");
+            gen_o(c, "and rcx, " + u_itoa(divConst - 1));
+            gen_o(c, "add rax, rcx");
+            if (shift > 0) gen_o(c, "sar rax, " + u_itoa(shift));
+        } else {
+            gen_o(c, "mov rcx, " + leftReg);
+            gen_o(c, "mov rax, " + leftReg);
+            gen_o(c, "sar rax, 63");
+            gen_o(c, "and rax, " + u_itoa(divConst - 1));
+            gen_o(c, "add rax, rcx");
+            if (shift > 0) {
+                gen_o(c, "sar rax, " + u_itoa(shift));
+                gen_o(c, "shl rax, " + u_itoa(shift));
+            }
+            gen_o(c, "sub rcx, rax");
+            gen_o(c, "mov rax, rcx");
+        }
+        return;
+    }
     if (op == "/" || op == "%") {
         string ok = gen_label(c, "divok");
         gen_o(c, "test rax, rax");
@@ -660,7 +1003,7 @@ function<void> gen_emit_binary(Ctx: c, Node: expr) {
         gen_o(c, "ud2");
         gen_o(c, ok + ":");
         gen_o(c, "mov r8, rax");
-        gen_o(c, "mov rax, r10");
+        gen_o(c, "mov rax, " + leftReg);
         gen_o(c, "cqo");
         gen_o(c, "idiv r8");
         if (op == "%") gen_o(c, "mov rax, rdx");
@@ -669,13 +1012,13 @@ function<void> gen_emit_binary(Ctx: c, Node: expr) {
 
     if (op == "+" || op == "-" || op == "*" || op == "&" || op == "|" ||
         op == "^") {
-        if (op == "+") gen_o(c, "add r10, rax");
-        else if (op == "-") gen_o(c, "sub r10, rax");
-        else if (op == "*") gen_o(c, "imul r10, rax");
-        else if (op == "&") gen_o(c, "and r10, rax");
-        else if (op == "|") gen_o(c, "or r10, rax");
-        else gen_o(c, "xor r10, rax");
-        gen_o(c, "mov rax, r10");
+        if (op == "+") gen_o(c, "add " + leftReg + ", rax");
+        else if (op == "-") gen_o(c, "sub " + leftReg + ", rax");
+        else if (op == "*") gen_o(c, "imul " + leftReg + ", rax");
+        else if (op == "&") gen_o(c, "and " + leftReg + ", rax");
+        else if (op == "|") gen_o(c, "or " + leftReg + ", rax");
+        else gen_o(c, "xor " + leftReg + ", rax");
+        if (leftReg != "rax") gen_o(c, "mov rax, " + leftReg);
         return;
     }
 
@@ -973,6 +1316,10 @@ function<void> gen_emit_expr(Ctx: c, Node: expr) {
         gen_o(c, "movabs rax, " + gen_hex64(value));
         return;
     }
+    if (expr.kind == N_FUNCADDR) {
+        gen_o(c, "lea rax, [rip+" + expr.fn.asmName + "]");
+        return;
+    }
     if (expr.kind == N_STRINGLIT) {
         string label = gen_intern_string(c, expr.s);
         gen_o(c, "lea rax, [rip+" + label + "]");
@@ -1034,6 +1381,15 @@ function<void> gen_emit_expr(Ctx: c, Node: expr) {
     }
     if (expr.kind == N_INDEX) {
         Type containerType = expr.a.typ;
+        if (containerType.kind == T_STRING) {
+            gen_emit_expr(c, expr.a);
+            gen_push_value(c, containerType);
+            gen_emit_expr(c, expr.b);
+            gen_o(c, "mov rsi, rax");
+            gen_pop_scalar(c, "rdi");
+            gen_runtime_call(c, "paper_string_at");
+            return;
+        }
         if (containerType.kind == T_BYTES) {
             gen_emit_expr(c, expr.a);
             gen_push_value(c, containerType);
@@ -1050,12 +1406,39 @@ function<void> gen_emit_expr(Ctx: c, Node: expr) {
         gen_emit_expr(c, expr.b);
         gen_o(c, "mov rsi, rax");
         gen_pop_scalar(c, "rdi");
+        string slowLabel = gen_label(c, "vecidx_slow");
+        string doneLabel = gen_label(c, "vecidx_done");
+        gen_o(c, "test rdi, rdi");
+        gen_o(c, "jz " + slowLabel);
+        gen_o(c, "mov rdx, qword ptr [rdi]");
+        gen_o(c, "cmp rsi, rdx");
+        gen_o(c, "jae " + slowLabel);
+        int elemSize = type_size(vectorType.elem);
+        if (elemSize == 1) {
+        } else if (elemSize == 2) gen_o(c, "shl rsi, 1");
+        else if (elemSize == 4) gen_o(c, "shl rsi, 2");
+        else if (elemSize == 8) gen_o(c, "shl rsi, 3");
+        else if (elemSize == 16) gen_o(c, "shl rsi, 4");
+        else gen_o(c, "imul rsi, rsi, " + u_itoa(elemSize));
+        gen_o(c, "mov rax, qword ptr [rdi+24]");
+        gen_o(c, "add rax, rsi");
+        gen_o(c, "jmp " + doneLabel);
+        gen_o(c, slowLabel + ":");
         gen_runtime_call(c, "paper_vec_at");
+        gen_o(c, doneLabel + ":");
         gen_load_through(c, vectorType.elem, "rax");
         return;
     }
     if (expr.kind == N_VECTORAPPEND) {
         gen_emit_vector_append(c, expr);
+        return;
+    }
+    if (expr.kind == N_VECTORINSERT) {
+        gen_emit_vector_insert(c, expr);
+        return;
+    }
+    if (expr.kind == N_VECTORREMOVE) {
+        gen_emit_vector_remove(c, expr);
         return;
     }
     if (expr.kind == N_STRUCTINDEXUPDATE) {
@@ -1066,6 +1449,23 @@ function<void> gen_emit_expr(Ctx: c, Node: expr) {
         gen_emit_expr(c, expr.a);
         gen_o(c, "mov rdi, rax");
         gen_runtime_call(c, "paper_vec_length");
+        return;
+    }
+    if (expr.kind == N_MAPLIT) {
+        gen_emit_map_literal(c, expr);
+        return;
+    }
+    if (expr.kind == N_MAPINDEX) {
+        gen_emit_map_index(c, expr);
+        return;
+    }
+    if (expr.kind == N_MAPINDEXUPDATE) {
+        gen_emit_map_index_update(c, expr);
+        return;
+    }
+    if (expr.kind == N_MAPFIND || expr.kind == N_MAPHAS || expr.kind == N_MAPGET ||
+        expr.kind == N_MAPSET || expr.kind == N_MAPLENGTH) {
+        gen_emit_map_method(c, expr);
         return;
     }
     if (expr.kind == N_MEMBER) {
@@ -1144,6 +1544,10 @@ function<void> gen_emit_function(Ctx: c, Func: fn) {
     gen_text(c, "    push rbp\n");
     gen_text(c, "    mov rbp, rsp\n");
     if (frame > 0) gen_text(c, "    sub rsp, " + u_itoa(frame) + "\n");
+    if (c.sourceFileLabel != "") {
+        gen_text(c, "    lea rax, [rip+" + c.sourceFileLabel + "]\n");
+        gen_text(c, "    mov qword ptr [rip+paper_src_file], rax\n");
+    }
     gen_text(c, c.bodyBuf.to_string());
 
     c.currentFn = sema_make_builtin("", type_void(), "");
@@ -1189,6 +1593,8 @@ function<void> gen_emit_main_wrapper(Ctx: c, Func: mainFn) {
 };
 
 function<void> gen_emit_stmt(Ctx: c, Node: stmt) {
+    if (stmt.kind != N_BLOCK && stmt.kind != N_INLINEASM)
+        gen_emit_site(c, stmt.line);
     if (stmt.kind == N_VARDECL) {
         if (stmt.declType.kind == T_BYTES && (stmt.flags & F_HAS_INIT) == 0) {
             gen_o(c, "xor edi, edi");
@@ -1198,6 +1604,8 @@ function<void> gen_emit_stmt(Ctx: c, Node: stmt) {
             gen_o(c, "mov edi, " + u_itoa(type_size(stmt.declType.elem)));
             gen_runtime_call(c, "paper_vec_create");
             gen_store(c, stmt.declType, stmt.var.slot);
+        } else if (stmt.declType.kind == T_MAP && (stmt.flags & F_HAS_INIT) == 0) {
+            gen_emit_map_create(c, stmt.declType, stmt.var.slot);
         } else if (stmt.declType.kind == T_STRUCT && (stmt.flags & F_HAS_INIT) == 0) {
             gen_o(c, "mov edi, " + u_itoa(stmt.declType.size));
             gen_runtime_call(c, "paper_alloc");
@@ -1240,10 +1648,89 @@ function<void> gen_emit_stmt(Ctx: c, Node: stmt) {
         c.continueLabels.append(condLabel);
         c.breakLabels.append(endLabel);
         gen_o(c, condLabel + ":");
+        gen_emit_site(c, stmt.line);
         gen_emit_expr(c, stmt.a);
         gen_o(c, "test al, al");
         gen_o(c, "jz " + endLabel);
         gen_emit_stmt(c, stmt.b);
+        gen_o(c, "jmp " + condLabel);
+        gen_o(c, endLabel + ":");
+        c.continueLabels = gen_drop_last_string(c.continueLabels);
+        c.breakLabels = gen_drop_last_string(c.breakLabels);
+        return;
+    }
+    if (stmt.kind == N_FOR) {
+        string condLabel = gen_label(c, "for");
+        string stepLabel = gen_label(c, "forstep");
+        string endLabel = gen_label(c, "endfor");
+        gen_emit_stmt(c, stmt.a);
+        c.continueLabels.append(stepLabel);
+        c.breakLabels.append(endLabel);
+        gen_o(c, condLabel + ":");
+        gen_emit_site(c, stmt.line);
+        gen_emit_expr(c, stmt.b);
+        gen_o(c, "test al, al");
+        gen_o(c, "jz " + endLabel);
+        gen_emit_stmt(c, stmt.kids[0]);
+        gen_o(c, stepLabel + ":");
+        gen_emit_stmt(c, stmt.c);
+        gen_o(c, "jmp " + condLabel);
+        gen_o(c, endLabel + ":");
+        c.continueLabels = gen_drop_last_string(c.continueLabels);
+        c.breakLabels = gen_drop_last_string(c.breakLabels);
+        return;
+    }
+    if (stmt.kind == N_FORIN) {
+        string condLabel = gen_label(c, "forin");
+        string nextLabel = gen_label(c, "fornext");
+        string endLabel = gen_label(c, "endfor");
+        int handleSlot = stmt.nums[0];
+        int indexSlot = stmt.nums[1];
+        gen_emit_expr(c, stmt.a);
+        gen_o(c, "mov qword ptr " + gen_mem(handleSlot) + ", rax");
+        gen_o(c, "mov qword ptr " + gen_mem(indexSlot) + ", 0");
+        c.continueLabels.append(nextLabel);
+        c.breakLabels.append(endLabel);
+        gen_o(c, condLabel + ":");
+        gen_emit_site(c, stmt.line);
+        gen_o(c, "mov rdi, qword ptr " + gen_mem(handleSlot));
+        if (stmt.bval == 1) {
+            gen_runtime_call(c, "paper_map_length");
+            gen_o(c, "cmp rax, qword ptr " + gen_mem(indexSlot));
+            gen_o(c, "jle " + endLabel);
+        } else {
+            string lengthZero = gen_label(c, "forin_zero");
+            string lengthDone = gen_label(c, "forin_len");
+            gen_o(c, "xor eax, eax");
+            gen_o(c, "test rdi, rdi");
+            gen_o(c, "jz " + lengthZero);
+            gen_o(c, "mov rax, qword ptr [rdi]");
+            gen_o(c, lengthZero + ":");
+            gen_o(c, "cmp rax, qword ptr " + gen_mem(indexSlot));
+            gen_o(c, "jle " + endLabel);
+        }
+        gen_o(c, "mov rdi, qword ptr " + gen_mem(handleSlot));
+        gen_o(c, "mov rsi, qword ptr " + gen_mem(indexSlot));
+        if (stmt.bval == 1) {
+            gen_runtime_call(c, "paper_map_key_at");
+        } else {
+            int forSize = type_size(stmt.declType);
+            gen_o(c, "mov rax, qword ptr [rdi+24]");
+            if (forSize == 1) {
+            } else if (forSize == 2) gen_o(c, "shl rsi, 1");
+            else if (forSize == 4) gen_o(c, "shl rsi, 2");
+            else if (forSize == 8) gen_o(c, "shl rsi, 3");
+            else if (forSize == 16) gen_o(c, "shl rsi, 4");
+            else gen_o(c, "imul rsi, rsi, " + u_itoa(forSize));
+            gen_o(c, "add rax, rsi");
+        }
+        gen_load_through(c, stmt.declType, "rax");
+        gen_store(c, stmt.declType, stmt.var.slot);
+        gen_emit_stmt(c, stmt.b);
+        gen_o(c, nextLabel + ":");
+        gen_o(c, "mov rax, qword ptr " + gen_mem(indexSlot));
+        gen_o(c, "add rax, 1");
+        gen_o(c, "mov qword ptr " + gen_mem(indexSlot) + ", rax");
         gen_o(c, "jmp " + condLabel);
         gen_o(c, endLabel + ":");
         c.continueLabels = gen_drop_last_string(c.continueLabels);
@@ -1287,6 +1774,7 @@ function<string> gen_generate(Ctx: c) {
     c.labelCounter = 0;
     c.rodataCounter = 0;
     c.codegenStructs = c.program.structs;
+    if (c.runtimeSymbols == 0) c.sourceFileLabel = gen_intern_string(c, c.fileName);
 
     Func mainFn;
     int haveMain = 0;
@@ -1306,6 +1794,8 @@ function<string> gen_generate(Ctx: c) {
 
     bytes out = bytes_alloc(0);
     out.append_string(".intel_syntax noprefix\n.text\n");
+    out.append_string(".comm paper_src_file,8,8\n");
+    out.append_string(".comm paper_src_line,8,8\n");
     out.append_string(c.textBuf.to_string());
     if (c.rodataBuf.length() > 0) {
         out.append_string(".section .rodata\n");

@@ -1,0 +1,5 @@
+data/
+cpp/paperdb_cpp
+paper/paperdb_paper
+paper/libs/
+paper/.build/

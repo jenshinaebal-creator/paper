@@ -1,0 +1,7 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Sys<IMPORT>
+
+function<void> main() {
+    print("masked");
+    sys.exit(300);
+};

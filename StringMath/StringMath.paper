@@ -1,11 +1,11 @@
 // StringMath -- byte-oriented string operations for Paper.
 //
-// The exported surface is a class, `strmath`. Paper classes hold handle
-// semantics and every method takes the hidden receiver, so a consumer creates
-// one instance and calls methods on it:
+// The exported surface is class `strmath` inside `namespace StringMath`. Paper
+// classes hold handle semantics and every method takes the hidden receiver, so
+// a consumer declares one instance and calls methods on it:
 //
 //   <IMPORT>StringMath<IMPORT>
-//   strmath m;
+//   StringMath.strmath m;
 //   print(m.substr(text, 0, 3));
 //
 // `char` is a signed byte and `string` is NUL-terminated UTF-8, so these
@@ -20,9 +20,9 @@
 // Install: ./install.sh   ->  /lib/paper/StringMath.o
 // Import:  <IMPORT>StringMath<IMPORT>
 //
-// Every exported name is prefixed `str_` where the API names one, and the
-// class name itself is the namespace: Paper has no visibility, so a consumer
-// function or struct named `strmath` is the hard duplicate error.
+// Methods keep their `str_` names where the API names one. The class lives in
+// `namespace StringMath`, so a consumer declares `StringMath.strmath` and
+// cannot collide with a global `strmath`.
 
 <IMPORT>MainLib<IMPORT>
 
@@ -61,6 +61,7 @@ __C__function<void> strmath_copy_range(void*: dst, void*: src, int64: start, int
     d[k] = '\0';
 }
 
+namespace StringMath {
 class strmath {
 public:
     // Byte at `pos`, or '\0' when `pos` is negative or past the end.
@@ -97,3 +98,4 @@ public:
         return -1;
     }
 }
+};

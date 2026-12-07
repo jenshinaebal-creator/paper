@@ -10,5 +10,8 @@ function<int> main() {
     int64 status = sys.run_capture("printf 'out\\n'; printf 'err\\n' 1>&2", output);
     print(status);
     print(output.to_string());
+
+    print(sys.time() > 1600000000);  // epoch seconds
+    sys.sleep(0);                    // exercise sleep
     return 0;
 }

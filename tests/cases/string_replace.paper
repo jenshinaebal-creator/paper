@@ -1,0 +1,11 @@
+<IMPORT>MainLib<IMPORT>
+
+function<void> main() {
+    print(string_replace("a-b-c", "-", "+"));
+    print(string_replace("aaaa", "aa", "b"));
+    print(string_replace("hello", "zz", "!"));
+    print(string_replace("hello", "", "x"));
+    print(string_replace("hello", "l", ""));
+    print(string_replace("", "x", "y"));
+    print(string_replace("banana", "na", "NA"));
+};

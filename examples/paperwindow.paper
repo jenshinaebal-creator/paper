@@ -7,7 +7,7 @@
 __C__function<int64> atoll(string: text);
 
 function<int> main(int: argc, Vector<string>: argv) {
-    PaperWindow window;
+    PaperWindow.Window window;
     if (!window.init(800, 600, "PaperWindow")) {
         print("PaperWindow: no display available");
         return 1;
@@ -23,7 +23,7 @@ function<int> main(int: argc, Vector<string>: argv) {
         }
     }
 
-    Mouse mouse;
+    PaperWindow.Mouse mouse;
     int64 iterations = 0;
     while (window.Poll()) {
         window.GetMouseWithinWindow(mouse);

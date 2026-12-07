@@ -19,6 +19,7 @@ matches / stale / missing / contradiction.
 | Types and sizes | Types | Types | #types, #type-sizes, #integer-semantics | `paper/SKILL.md` Types, `language.md` Types | `src/types.paper:type_name_of`, `tests/cases/integers.paper`, `floats.paper` |
 | Variables, scope, declarations | Variables | Variables and declarations | #variables, #declarations, #scope | `paper/SKILL.md` cheat sheet | `tests/cases/locals.paper`, error cases for redeclaration |
 | Structs/classes, visibility, layout, methods | Structs and classes | Structs and classes | #structs, #struct-declaration … #struct-limits | `paper/SKILL.md` cheat sheet, `language.md` Structs, `paper-library/export-surface.md` | `tests/cases/structs.paper`, `classes.paper`, `tests/libs/structlib.paper` + `readelf` |
+| Namespaces (functions/const/struct/class, qualified names, mangling, exports) | Namespaces | Namespaces | #namespaces, #library-metadata | `paper/SKILL.md` Types, `language.md` Namespaces, `paper-library/SKILL.md` + `build-and-link.md` | `tests/cases/namespaces.paper`, `tests/errors/namespace_*`, `tests/libs/nslib.paper` + `ns_consumer` |
 | Functions, returns, ABI | Functions | Functions | #function-syntax, #returns, #calls-and-abi, #abi | `paper/SKILL.md` rule 5, `language.md` Functions | `tests/cases/functions.paper`, `src/codegen.paper` ABI order |
 | Expressions, precedence, assignment | Expressions/operators | Expressions and operators | #precedence … #assignment | `paper/SKILL.md` Operators | `tests/cases/arithmetic.paper`, `control.paper`, `dynamic_ops.paper` |
 | Casts and conversions | Casts and conversions | Casts | #casts, #explicit-casts, #implicit-conversions, #explicit-only | `paper/SKILL.md` Operators/rules, `language.md` Casts | `tests/cases/floats.paper`, `dynamic.paper`, error cases |
@@ -37,6 +38,7 @@ matches / stale / missing / contradiction.
 | Inline assembly | Inline assembly | Inline assembly | #inline-assembly, #inline-asm-libraries | `stdlib.md` Inline assembly, `paper-library` build-and-link | `tests/cases/inline_asm.paper`, `tests/libs/mathlib.paper:seven` |
 | C interoperability | C interoperability | C interoperability | #c-interoperability, #c-functions-* , #c-libraries, #c-restrictions | `stdlib.md` C interoperability | `tests/cases/c_ffi.paper`, `tests/libs/cmathlib.paper`, `nm`/`readelf` |
 | Bundled `math` | Bundled math library | Bundled math library | #runtime-libraries (math rows) | `stdlib.md` Bundled libraries | `math/math.paper`, `tests/libs/math_consumer.paper` |
+| Bundled `Threads` | Bundled Threads library | Bundled Threads library | #threads | `paper/SKILL.md` runtime table, `stdlib.md` Bundled libraries, `recipes.md` #27, `paper-library/recipes.md` | `Threads/Threads.paper`, `tests/libs/threads_consumer.paper`, `readelf -p .paper_exports` |
 | Bundled `StringMath` | Bundled StringMath library | Bundled StringMath library | #stringmath | `paper/SKILL.md` runtime table, `stdlib.md` Bundled libraries, `recipes.md` #18, `paper-library/recipes.md` #10 | `StringMath/StringMath.paper`, `tests/libs/stringmath_consumer.paper`, `readelf -p .paper_exports` |
 | Bundled `PaperWindow` | Bundled PaperWindow | Bundled PaperWindow | #paperwindow | `stdlib.md` Bundled libraries | `PaperWindow/PaperWindow.paper`, `examples/paperwindow.paper`, `tests/libs/structlib.paper` |
 
@@ -66,11 +68,13 @@ These change often and are the usual stale-skill suspects:
    from `tests/errors/*.expect` and a fresh reproduction.
 4. **Metadata format.** A new key or changed type spelling invalidates both
    `paper-library` metadata tables and every library recipe.
-5. **Bundled library APIs.** `math_*` names/semantics, `StringMath` methods
-   and `PaperWindow` members drift independently of the language.
-6. **Library limits.** Currently: no private functions, no namespacing, no
-   cycles, structs not in `Vector`/`dynamic`/C signatures, defaults not
-   exported. If any limit is lifted, update `paper` limitations, `paper-library`
+5. **Bundled library APIs.** `math.*` names/semantics,
+   `StringMath.strmath` methods and `PaperWindow.Window`/`Mouse` members drift
+   independently of the language.
+6. **Library limits.** Currently: private namespace members are omitted (no
+   per-symbol selective export; namespace-subtree filters only), no cycles,
+   structs not in `Vector`/`dynamic`/C signatures, defaults not exported. If any
+   limit is lifted, update `paper` limitations, `paper-library`
    export surface, README and docs together.
 7. **Entry point forms.** New `main` signature or argv handling changes three
    docs and the skills' rules.

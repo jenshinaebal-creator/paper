@@ -1,0 +1,29 @@
+<IMPORT>MainLib<IMPORT>
+
+function<void> main() {
+    string text = "  hello world  ";
+    print("[" + string_trim(text) + "]");
+    print(string_find(text, "world"));
+    print(string_find(text, "nope"));
+    print(string_find(text, ""));
+    print(string_contains(text, "lo wo"));
+    print(string_contains(text, "xyz"));
+    print(string_starts_with(text, "  he"));
+    print(string_starts_with(text, "he"));
+    print(string_ends_with(text, "  "));
+    print(string_ends_with(text, "ld  "));
+    print("[" + string_slice(text, 2, 7) + "]");
+    print("[" + string_slice(text, -5, 3) + "]");
+    print("[" + string_slice(text, 9, 2) + "]");
+    print("[" + string_slice(text, 0, 999) + "]");
+
+    string empty = "";
+    print(string_find(empty, ""));
+    print(string_contains(empty, "x"));
+    print(string_starts_with(empty, ""));
+    print(string_ends_with(empty, ""));
+    print("[" + string_trim(empty) + "]");
+
+    string raw = "\t line\n";
+    print("[" + string_trim(raw) + "]");
+};

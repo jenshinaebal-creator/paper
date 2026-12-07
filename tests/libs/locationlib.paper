@@ -1,0 +1,8 @@
+// A library whose only exported function fails at runtime. The diagnostic must
+// name this library's source, not the consumer's.
+
+<IMPORT>MainLib<IMPORT>
+
+function<int64> locationlib_div(int64: value, int64: divisor) {
+    return value / divisor;
+};

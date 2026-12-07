@@ -1,0 +1,5 @@
+<IMPORT>MainLib.X<IMPORT>
+
+function<void> main() {
+    print(1);
+};

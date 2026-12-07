@@ -82,6 +82,7 @@ const int T_FILE = 14;
 const int T_BYTES = 15;
 const int T_VECTOR = 16;
 const int T_STRUCT = 17;
+const int T_MAP = 18;
 
 // Expression node kinds.
 const int N_INTLIT = 1;
@@ -102,6 +103,19 @@ const int N_VECTORAPPEND = 15;
 const int N_VECTORLENGTH = 16;
 const int N_MEMBER = 17;
 const int N_STRUCTINDEXUPDATE = 18;
+const int N_MAPLIT = 33;
+const int N_MAPINDEX = 34;
+const int N_MAPFIND = 35;
+const int N_MAPHAS = 36;
+const int N_MAPGET = 37;
+const int N_MAPSET = 38;
+const int N_MAPLENGTH = 39;
+const int N_MAPINDEXUPDATE = 40;
+const int N_VECTORINSERT = 41;
+const int N_VECTORREMOVE = 42;
+const int N_FORIN = 43;
+const int N_FOR = 44;
+const int N_FUNCADDR = 45;
 
 // Statement / declaration node kinds.
 const int N_VARDECL = 20;
@@ -142,6 +156,7 @@ struct Type {
     int kind;
     Type pointee;
     Type elem;
+    Type key;
     string name = "";
     int size;
     int isClass;
@@ -166,6 +181,7 @@ struct Var {
 
 struct Func {
     string name = "";
+    string ns = "";
     string asmName = "";
     Type ret;
     Vector<Var> params;
@@ -193,7 +209,9 @@ struct Field {
 
 struct StructDef {
     string name = "";
+    string ns = "";
     int isClass;
+    int isPrivate;
     int isImported;
     Vector<Field> fields;
     Vector<Func> methods;
@@ -210,6 +228,7 @@ struct Node {
     int col;
     string s = "";
     string s2 = "";
+    string ns = "";
     int64 ival;
     double fval;
     int bval;
@@ -250,8 +269,10 @@ struct LayoutState {
 
 struct ConstInfo {
     string name = "";
+    string ns = "";
     Type typ;
     int ckind;
+    int isPrivate;
     int64 i;
     double d;
     string s = "";
@@ -349,6 +370,8 @@ struct Ctx {
     int tokPos;
     int pendingTypeCloses;
     Vector<string> structNames;
+    string currentNamespace = "";
+    int namespacePrivate;
 
     // Types.
     Vector<Type> structTypes;
@@ -360,6 +383,7 @@ struct Ctx {
     int hasVector;
     int hasAssembly;
     int hasSys;
+    int hasMaps;
 
     // Sema.
     Vector<Scope> scopes;
@@ -386,6 +410,7 @@ struct Ctx {
     int nextLocal;
     int stackWords;
     string epilogueLabel = "";
+    string sourceFileLabel = "";
     Vector<string> breakLabels;
     Vector<string> continueLabels;
     Vector<string> defaultStack;

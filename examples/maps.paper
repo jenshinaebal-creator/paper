@@ -1,0 +1,32 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Maps<IMPORT>
+
+function<void> main() {
+    Map<string,int> counts = {"Hello": 3, "String": 5};
+    counts["Extra"] = 7;
+    counts["Extra"] += 1;
+
+    print(counts["Hello"]);
+    print(counts["String"]);
+    print(counts["Extra"]);
+    print(counts["missing"]);
+    print(counts.length());
+
+    print(counts.find("String"));
+    print(counts.find("nope"));
+    print(counts.has("Extra"));
+    print(counts.has("nope"));
+    print(counts.get("Hello"));
+
+    Map<dynamic,float> mixed = {"hello": 5, 1: 2, 3.0: 4};
+    print(mixed[1]);
+    print(mixed["hello"]);
+    print(mixed.find(3.0));
+    print(mixed.length());
+
+    Map<int,string> names;
+    names[7] = "seven";
+    names[9] = "nine";
+    print(names[7]);
+    print(names[9]);
+};

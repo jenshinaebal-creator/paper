@@ -4,6 +4,7 @@
 // allocated on the heap, exactly like the C++ runtime, so handle semantics and
 // the exported symbols are unchanged.
 
+namespace StdFileIO {
 function<int64> file_open_sys(string: path, int64: flags, int64: mode) {
     inline__asm__(mov rax, 2
                   syscall
@@ -209,6 +210,13 @@ function<int64> file_read_at(int64: handle, int64: offset, int64: length) {
     return bytesHandle;
 };
 
+function<int64> file_read_all(int64: handle) {
+    int64 size = file_size(handle);
+    if (size > 67108864)
+        file_fail("file.read_all: file is larger than 67108864 bytes");
+    return file_read_at(handle, 0, size);
+};
+
 function<int64> file_write_all(int64: fd, int64: data, int64: length) {
     int64 written = 0;
     while (written < length) {
@@ -243,4 +251,5 @@ function<int64> file_append_bytes(int64: handle, int64: data) {
     file_close_sys(fd);
     if (written != length) file_fail("file.append_bytes: write failed");
     return handle;
+};
 };

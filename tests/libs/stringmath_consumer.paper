@@ -8,7 +8,7 @@
 <IMPORT>StringMath<IMPORT>
 
 function<int> main() {
-    strmath m;
+    StringMath.strmath m;
     string text = "the quick brown fox";
 
     // Positional reads, including both out-of-range ends.

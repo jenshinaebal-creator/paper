@@ -1,0 +1,51 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Sys<IMPORT>
+<IMPORT>Threads<IMPORT>
+
+function<void> worker() {
+    int i = 1;
+    while (i <= 3) {
+        print(i);
+        i += 1;
+    };
+}
+
+function<void> forever() {
+    while (true) {
+        sys.sleep(10);
+    };
+}
+
+struct job {
+    int64 value;
+};
+
+function<void> setJob(void*: context) {
+    job* target = job*: context;
+    target.value = 99;
+}
+
+function<void> main() {
+    Threads.Thread t;
+    print(t.isRunning());
+    int first = t.start(worker);
+    int second = t.start(worker);
+    t.lock();
+    print(first);
+    print(second);
+    print(t.isRunning());
+    print("joined");
+
+    Threads.Thread background;
+    print(background.start(forever));
+    background.stop();
+    print(background.isRunning());
+    print("stopped");
+
+    job work;
+    work.value = 0;
+    Threads.Thread context;
+    print(context.startArg(setJob, void*: work));
+    context.lock();
+    print(work.value);
+};

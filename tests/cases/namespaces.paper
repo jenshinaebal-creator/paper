@@ -1,0 +1,92 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Vector<IMPORT>
+<IMPORT>Maps<IMPORT>
+
+namespace alpha {
+    const int64 BASE = 10;
+
+    function<int> add(int: a, int: b) {
+        return a + b + BASE;
+    };
+
+    function<int> add_twice(int: a) {
+        return add(a, a);
+    };
+
+    struct point {
+        int x;
+        int y;
+        function<int> sum() {
+            return x + y + BASE;
+        }
+    }
+
+    class box {
+    public int value = 3;
+    public function<int> get() {
+        return value + BASE;
+    }
+    }
+
+    function<int> list_total(Vector<point>: points) {
+        int total = 0;
+        int i = 0;
+        while (i < points.length()) {
+            total += points[i].sum();
+            i += 1;
+        };
+        return total;
+    };
+}
+
+namespace gamma {
+    const int64 BASE = 1;
+
+    function<int> add(int: a, int: b) {
+        return a - b;
+    };
+}
+
+namespace beta {
+    function<int> call_alpha(int: value) {
+        return alpha.add(value, 1);
+    };
+}
+
+const int64 NAMESPACE_COPY = alpha.BASE + 1;
+
+function<int> point_through_pointer(alpha.point*: p) {
+    return p.sum();
+};
+
+function<void> main() {
+    print(alpha.add(1, 2));
+    print(alpha.add_twice(2));
+    print(alpha.BASE);
+    print(beta.call_alpha(0));
+
+    alpha.point p;
+    p.x = 1;
+    p.y = 2;
+    print(p.sum());
+    print(point_through_pointer(p));
+
+    Vector<alpha.point> points;
+    points.append(p);
+    points.append(p);
+    print(alpha.list_total(points));
+
+    alpha.box b;
+    print(b.get());
+
+    Map<string, alpha.point> named;
+    named["one"] = p;
+    print(named["one"].sum());
+
+    print(gamma.add(5, 2));
+    print(gamma.BASE);
+    print(NAMESPACE_COPY);
+
+    int alpha = 5;
+    print(alpha);
+};

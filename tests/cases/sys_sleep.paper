@@ -1,0 +1,8 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Sys<IMPORT>
+
+function<void> main() {
+    sys.sleep(0);
+    sys.sleep(5);
+    print("slept");
+};

@@ -1,0 +1,12 @@
+<IMPORT>MainLib<IMPORT>
+
+function<void> main() {
+    int number = 1;
+    while (true) {
+        string line = read_line();
+        if (line == "") break;
+        print(number + ": " + line);
+        number += 1;
+    };
+    print("lines=" + (number - 1));
+};

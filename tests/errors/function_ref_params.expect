@@ -1,0 +1,1 @@
+function 'worker' takes 1 parameter(s); only function<void>() or function<void>(void*) can be used as a value

@@ -1,0 +1,19 @@
+<IMPORT>Maps<IMPORT>
+<IMPORT>MainLib<IMPORT>
+<IMPORT>maplib<IMPORT>
+
+function<void> main() {
+    Map<string,int> m = maplib_make();
+    print(m["seed"]);
+
+    Map<string,int> pair = {"a": 2, "b": 5};
+    print(maplib_sum(pair));
+
+    maplib_fill(pair, 9);
+    print(pair["filled"]);
+
+    mapbox box;
+    box.data["z"] = 9;
+    print(box.data["z"]);
+    print(box.marker);
+};

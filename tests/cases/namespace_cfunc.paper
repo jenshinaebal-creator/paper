@@ -1,0 +1,19 @@
+<IMPORT>MainLib<IMPORT>
+
+namespace c {
+    <C_IMPORT>stdio.h<C_IMPORT>
+
+    __C__function<int> c_puts(string: text) {
+        return puts(text);
+    }
+
+    function<int> call(string: text) {
+        if (c_puts(text) >= 0) { return 1; };
+        return 0;
+    }
+}
+
+function<void> main() {
+    print(c.c_puts("hello from c"));
+    print(c.call("again"));
+};

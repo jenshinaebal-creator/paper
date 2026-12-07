@@ -1,0 +1,8 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Vector<IMPORT>
+
+function<void> main() {
+    Vector<int> values;
+    values.append(1);
+    print(values[7]);
+};

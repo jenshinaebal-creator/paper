@@ -170,7 +170,8 @@ Plus, for each changed area:
 * changed CLI/path → run the command in a scratch dir,
 * changed library claim → compile a library into a scratch store, inspect with
   `readelf -p .paper_exports`, run a consumer,
-* changed bundled library claim → compile from `math/`, `StringMath/` or
+* changed bundled library claim → compile from `math/`, `StringMath/`,
+  `Threads/` or
   `PaperWindow/` into a scratch store and run the documented call,
 * changed diagnostic → reproduce it and diff the string against the skill,
 * all referenced skill files exist and all fences carry a language tag.
@@ -200,7 +201,8 @@ No claim of "synced" without a passing command behind it.
 * **The `paper` skill directory is gitignored** by the bare `paper` pattern in
   `.gitignore`. Edits still land on disk; `git status` will not show them. Do
   not "fix" this while updating skills unless asked.
-* **Bundled libraries need a store.** `math`, `StringMath` and `PaperWindow`
+* **Bundled libraries need a store.** `math`, `StringMath`, `Threads` and
+  `PaperWindow`
   live in `/lib/paper` after `./install.sh`; verify with `PAPER_LIBDIR` pointing
   at a scratch build instead of assuming installation.
 * **`paper check`/`paper asm` do not compile the C bridge.** Verifying C claims

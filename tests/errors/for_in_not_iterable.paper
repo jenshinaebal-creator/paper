@@ -1,0 +1,6 @@
+<IMPORT>MainLib<IMPORT>
+
+function<void> main() {
+    int value = 1;
+    for (int item in value) { print(item); };
+};

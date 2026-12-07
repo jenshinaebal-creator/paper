@@ -3,6 +3,7 @@
 // Paper-hosted Vector<T>. Handles point at a 32-byte header:
 // [0]=length, [8]=capacity, [16]=element size, [24]=data pointer.
 
+namespace VectorRuntime {
 function<int64> vec_load8(string*: pointer, int64: offset) {
     inline__asm__(mov rax, qword ptr [rdi+rsi]
                   leave
@@ -44,6 +45,18 @@ function<int64> vec_alloc(int64: size) {
 
 function<int64> vec_ptr(string*: pointer) {
     inline__asm__(mov rax, rdi
+                  leave
+                  ret);
+};
+
+function<int64> vec_load1(string*: pointer, int64: offset) {
+    inline__asm__(movzx eax, byte ptr [rdi+rsi]
+                  leave
+                  ret);
+};
+
+function<void> vec_store1(string*: pointer, int64: offset, int64: value) {
+    inline__asm__(mov byte ptr [rdi+rsi], dl
                   leave
                   ret);
 };
@@ -108,6 +121,86 @@ function<int64> vec_length(int64: handle) {
     return vec_load8(string*: handle, 0);
 };
 
+function<int64> vec_pop(int64: handle) {
+    if (handle == 0) vec_fail("Vector: null handle");
+    int64 length = vec_load8(string*: handle, 0);
+    if (length <= 0) vec_fail("Vector: pop from an empty vector");
+    vec_store8(string*: handle, 0, length - 1);
+    return handle;
+};
+
+function<int64> vec_clear(int64: handle) {
+    if (handle == 0) vec_fail("Vector: null handle");
+    vec_store8(string*: handle, 0, 0);
+    return handle;
+};
+
+function<void> vec_move_right(string*: destination, string*: source, int64: count) {
+    inline__asm__(mov rcx, rdx
+                  lea rdi, [rdi+rdx-1]
+                  lea rsi, [rsi+rdx-1]
+                  std
+                  rep movsb
+                  cld
+                  leave
+                  ret);
+};
+
+function<int64> vec_insert(int64: handle, int64: index) {
+    if (handle == 0) vec_fail("Vector: null handle");
+    int64 length = vec_load8(string*: handle, 0);
+    if (index < 0 || index > length) vec_fail("Vector: insert index out of range");
+    if (length >= 67108864) vec_fail("Vector is too large");
+    vec_reserve(handle, length + 1);
+    int64 elemSize = vec_load8(string*: handle, 16);
+    int64 data = vec_load8(string*: handle, 24);
+    if (index < length) {
+        vec_move_right(string*: (data + (index + 1) * elemSize),
+                       string*: (data + index * elemSize),
+                       (length - index) * elemSize);
+    };
+    vec_store8(string*: handle, 0, length + 1);
+    return data + index * elemSize;
+};
+
+function<int64> vec_remove(int64: handle, int64: index) {
+    if (handle == 0) vec_fail("Vector: null handle");
+    int64 length = vec_load8(string*: handle, 0);
+    if (index < 0 || index >= length) vec_fail("Vector: remove index out of range");
+    int64 elemSize = vec_load8(string*: handle, 16);
+    int64 data = vec_load8(string*: handle, 24);
+    if (index + 1 < length) {
+        vec_copy(string*: (data + index * elemSize),
+                 string*: (data + (index + 1) * elemSize),
+                 (length - index - 1) * elemSize);
+    };
+    vec_store8(string*: handle, 0, length - 1);
+    return handle;
+};
+
+function<int64> vec_reverse(int64: handle) {
+    if (handle == 0) vec_fail("Vector: null handle");
+    int64 length = vec_load8(string*: handle, 0);
+    int64 elemSize = vec_load8(string*: handle, 16);
+    int64 data = vec_load8(string*: handle, 24);
+    int64 left = 0;
+    int64 right = length - 1;
+    while (left < right) {
+        int64 offset = 0;
+        while (offset < elemSize) {
+            int64 low = data + left * elemSize + offset;
+            int64 high = data + right * elemSize + offset;
+            int64 temporary = vec_load1(string*: low, 0);
+            vec_store1(string*: low, 0, vec_load1(string*: high, 0));
+            vec_store1(string*: high, 0, temporary);
+            offset += 1;
+        };
+        left += 1;
+        right -= 1;
+    };
+    return handle;
+};
+
 function<int64> vec_extend(int64: handle, int64: index) {
     if (handle == 0) vec_fail("Vector: null handle");
     if (index < 0 || index >= 67108864) vec_fail("Vector: index out of range");
@@ -140,4 +233,5 @@ function<int64> args_create(int64: argc, string*: argv) {
         index += 1;
     };
     return handle;
+};
 };

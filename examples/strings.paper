@@ -1,0 +1,28 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Vector<IMPORT>
+
+function<void> main() {
+    string csv = "  alpha,beta,gamma  ";
+    string trimmed = string_trim(csv);
+    print(trimmed);
+    print(trimmed[0]);        // first byte: 'a'
+    print(int: trimmed[4]);   // byte value of the fifth char: 97
+    print(string_find(trimmed, ","));
+    print(string_find(trimmed, ";"));
+    print(string_contains(trimmed, "beta"));
+    print(string_starts_with(trimmed, "alpha"));
+    print(string_ends_with(trimmed, "gamma"));
+
+    int start = 0;
+    int index = string_find(trimmed, ",");
+    while (index >= 0) {
+        print("[" + string_slice(trimmed, start, index) + "]");
+        start = index + 1;
+        index = string_find(string_slice(trimmed, start, strlen(trimmed)), ",");
+        if (index >= 0) index = index + start;
+    };
+    print("[" + string_slice(trimmed, start, strlen(trimmed)) + "]");
+    print(string_replace("alpha|beta", "|", ","));
+    Vector<string> words = string_split("one two three", " ");
+    print(string_join(words, "-"));
+};

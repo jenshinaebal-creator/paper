@@ -1,0 +1,6 @@
+<IMPORT>MainLib<IMPORT>
+
+function<void> main() {
+    dynamic value = "text";
+    print(int: value);
+};

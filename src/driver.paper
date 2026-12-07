@@ -291,16 +291,18 @@ function<string> drv_library_metadata(Ctx: c, string: libraryName) {
     index = 0;
     while (index < c.program.consts.length()) {
         Node constant = c.program.consts[index];
-        out.append_string("const " + constant.s + " " +
-                          type_name_of(constant.declType) + " " + constant.s2 + "\n");
+        if (constant.bval == 0)
+            out.append_string("const " + constant.s + " " +
+                              type_name_of(constant.declType) + " " + constant.s2 + "\n");
         index += 1;
     };
 
     index = 0;
     while (index < c.program.functions.length()) {
         Func fn = c.program.functions[index];
-        if (fn.mode != FN_BUILTIN && fn.isC == 0) {
-            out.append_string("fn " + fn.name + " " + type_name_of(fn.ret));
+        if (fn.mode != FN_BUILTIN && fn.isC == 0 && fn.isMethod == 0 &&
+            fn.isPrivate == 0) {
+            out.append_string("fn " + sema_func_key(fn) + " " + type_name_of(fn.ret));
             if (fn.params.length() > 0) {
                 out.append_string(" ");
                 int64 p = 0;
@@ -318,7 +320,7 @@ function<string> drv_library_metadata(Ctx: c, string: libraryName) {
     index = 0;
     while (index < c.program.structs.length()) {
         StructDef info = c.program.structs[index];
-        if (info.isImported == 0) {
+        if (info.isImported == 0 && info.isPrivate == 0) {
             string kind = "struct";
             if (info.isClass == 1) kind = "class";
             out.append_string("struct " + info.name + " " + kind + " " +
@@ -341,7 +343,16 @@ function<string> drv_library_metadata(Ctx: c, string: libraryName) {
     index = 0;
     while (index < c.program.functions.length()) {
         Func fn = c.program.functions[index];
-        if (fn.isMethod == 1 && fn.mode != FN_BUILTIN && fn.isC == 0) {
+        int ownerPrivate = 0;
+        int64 ownerIndex = 0;
+        while (ownerIndex < c.program.structs.length()) {
+            if (c.program.structs[ownerIndex].name == fn.owner &&
+                c.program.structs[ownerIndex].isPrivate == 1)
+                ownerPrivate = 1;
+            ownerIndex += 1;
+        };
+        if (fn.isMethod == 1 && fn.mode != FN_BUILTIN && fn.isC == 0 &&
+            ownerPrivate == 0) {
             out.append_string("method " + fn.owner + " " + fn.name + " " +
                               type_name_of(fn.ret));
             int first = 1;

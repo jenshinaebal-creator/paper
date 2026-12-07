@@ -1,0 +1,21 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Vector<IMPORT>
+
+function<void> main() {
+    Vector<string> parts = string_split("alpha,beta,,gamma", ",");
+    print(parts.length());
+    print(string_join(parts, ","));
+    print(string_join(parts, "|"));
+
+    Vector<string> empty;
+    print("[" + string_join(empty, ",") + "]");
+
+    Vector<string> one;
+    one.append("solo");
+    print(string_join(one, ","));
+
+    Vector<string> blank;
+    blank.append("");
+    blank.append("");
+    print("[" + string_join(blank, "-") + "]");
+};

@@ -1,0 +1,20 @@
+<IMPORT>MainLib<IMPORT>
+
+function<void> main() {
+    int count = 3;
+    print("count=" + count);
+    print(count + " items");
+    print(1 + 2 + "x");
+
+    double pi = 3.141592653589793;
+    print("pi=" + pi);
+    print("ok=" + true);
+    print("letter=" + 'A');
+
+    dynamic value = 42;
+    print("value=" + value);
+
+    print(str(99));
+    print(str(2.5));
+    print(str(L"wide"));
+};

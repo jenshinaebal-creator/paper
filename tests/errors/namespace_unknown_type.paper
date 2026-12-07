@@ -1,0 +1,4 @@
+function<int> main() {
+    missing.Type value;
+    return 0;
+};

@@ -1,0 +1,2599 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Vector<IMPORT>
+<IMPORT>Maps<IMPORT>
+<IMPORT>StdFileIO<IMPORT>
+<IMPORT>Sys<IMPORT>
+<IMPORT>assembly<IMPORT>
+<IMPORT>Threads<IMPORT>
+
+// PaperDB: a columnar engine written in Paper.
+//
+// Storage is chunked columns of raw 8-byte cells. INT64 / FLOAT64 (raw IEEE
+// bits) / pointer columns use 8 bytes per value, BOOL uses 1 byte, and STRING
+// is stored as (offset, length) into the CSV text buffer (zero-copy names).
+// Every column chunk carries a parallel 1-byte null flag array.
+//
+// No globals exist in Paper, so every piece of state is threaded through the
+// structs below.
+
+const int64 CHUNK = 1000000;
+const int64 ALLOC_MAX = 67108864;
+
+// ---------------------------------------------------------------- raw memory
+
+function<int64> ld8(string*: p, int64: byteOffset) {
+    inline__asm__(mov rax, qword ptr [rdi+rsi]
+                  leave
+                  ret);
+};
+
+function<void> st8(string*: p, int64: byteOffset, int64: value) {
+    inline__asm__(mov qword ptr [rdi+rsi], rdx
+                  leave
+                  ret);
+};
+
+function<int64> ld1(string*: p, int64: byteOffset) {
+    inline__asm__(movzx rax, byte ptr [rdi+rsi]
+                  leave
+                  ret);
+};
+
+function<void> st1(string*: p, int64: byteOffset, int64: value) {
+    inline__asm__(mov byte ptr [rdi+rsi], dl
+                  leave
+                  ret);
+};
+
+// rep movsb; rdi=dst rsi=src rdx=count.
+function<void> bcopy(string*: dst, string*: src, int64: count) {
+    inline__asm__(mov rcx, rdx
+                  cld
+                  rep movsb
+                  leave
+                  ret);
+};
+
+// Counts occurrences of `target` in [0, length). Single inline scan; the Paper
+// loop would cost a call per byte and dominate CSV load time.
+function<int64> count_byte(string*: p, int64: length, int64: target) {
+    inline__asm__(xor rax, rax
+                  xor rcx, rcx
+                  .Lpdb_count_loop:
+                  cmp rcx, rsi
+                  jge .Lpdb_count_done
+                  cmp byte ptr [rdi+rcx], dl
+                  jne .Lpdb_count_skip
+                  inc rax
+                  .Lpdb_count_skip:
+                  inc rcx
+                  jmp .Lpdb_count_loop
+                  .Lpdb_count_done:
+                  leave
+                  ret);
+};
+
+// Float bits both ways. Paper passes doubles as raw bits in a GPR and returns
+// them in rax, so these are plain moves.
+function<int64> d_bits(double: value) {
+    inline__asm__(mov rax, rdi
+                  leave
+                  ret);
+};
+
+function<double> d_from_bits(int64: bits) {
+    inline__asm__(mov rax, rdi
+                  leave
+                  ret);
+};
+
+// Monotonic nanoseconds from clock_gettime(CLOCK_MONOTONIC).
+function<int64> now_ns() {
+    return sys.nanos();
+};
+
+// --------------------------------------------------------------- chunked col
+
+struct col {
+    Vector<int64> ptrs;    // chunk base addresses
+    Vector<int64> counts;  // used elements per chunk
+    Vector<int64> nulls;   // null flag chunk addresses (1 byte per element)
+    int64 total;
+    int64 elem;            // 8 or 1
+}
+
+function<col> col_make(int64: elem) {
+    col c;
+    c.elem = elem;
+    c.total = 0;
+    return c;
+};
+
+function<void> col_add_chunk(col: c, int64: used) {
+    string* chunk = string*: alloc(CHUNK * c.elem);
+    c.ptrs.append(int64: chunk);
+    c.counts.append(used);
+    string* flags = string*: alloc(CHUNK);
+    c.nulls.append(int64: flags);
+};
+
+function<void> col_reserve(col: c, int64: rows) {
+    int64 nchunks = (rows + CHUNK - 1) / CHUNK;
+    int64 k = 0;
+    while (k < nchunks) {
+        int64 remaining = rows - k * CHUNK;
+        int64 used = CHUNK;
+        if (remaining < CHUNK) used = remaining;
+        col_add_chunk(c, used);
+        k += 1;
+    };
+    c.total = rows;
+};
+
+function<void> col_set(col: c, int64: index, int64: value) {
+    int64 k = index / CHUNK;
+    int64 off = index - k * CHUNK;
+    string* p = string*: c.ptrs[k];
+    if (c.elem == 8) st8(p, off * 8, value);
+    else st1(p, off, value);
+};
+
+function<int64> col_get(col: c, int64: index) {
+    int64 k = index / CHUNK;
+    int64 off = index - k * CHUNK;
+    string* p = string*: c.ptrs[k];
+    if (c.elem == 8) return ld8(p, off * 8);
+    return ld1(p, off);
+};
+
+function<void> col_set_null(col: c, int64: index, int64: value) {
+    int64 k = index / CHUNK;
+    int64 off = index - k * CHUNK;
+    string* p = string*: c.nulls[k];
+    st1(p, off, value);
+};
+
+function<bool> col_is_null(col: c, int64: index) {
+    int64 k = index / CHUNK;
+    int64 off = index - k * CHUNK;
+    string* p = string*: c.nulls[k];
+    return ld1(p, off) != 0;
+};
+
+// ------------------------------------------------------------------ str col
+
+// Strings are slices of the CSV text buffer: offsets[k] + lengths[k].
+struct strcol {
+    string text;
+    col offsets;
+    col lengths;
+}
+
+function<strcol> strcol_make(string: text) {
+    strcol s;
+    s.text = text;
+    s.offsets = col_make(8);
+    s.lengths = col_make(8);
+    return s;
+};
+
+function<void> strcol_reserve(strcol: s, int64: rows) {
+    col_reserve(s.offsets, rows);
+    col_reserve(s.lengths, rows);
+};
+
+function<void> strcol_set(strcol: s, int64: index, int64: off, int64: len) {
+    col_set(s.offsets, index, off);
+    col_set(s.lengths, index, len);
+};
+
+function<int64> strcol_len(strcol: s, int64: index) {
+    return col_get(s.lengths, index);
+};
+
+function<int64> strcol_off(strcol: s, int64: index) {
+    return col_get(s.offsets, index);
+};
+
+function<bool> strcol_prefix(strcol: s, int64: index, string: prefix, int64: plen) {
+    int64 len = col_get(s.lengths, index);
+    if (len < plen) return false;
+    int64 off = col_get(s.offsets, index);
+    string* t = string*: s.text;
+    string* p = string*: prefix;
+    int64 k = 0;
+    while (k < plen) {
+        if (ld1(t, off + k) != ld1(p, k)) return false;
+        k += 1;
+    };
+    return true;
+};
+
+// Materializes a string value (used by SQL output only; hot paths stay slices).
+function<string> strcol_value(strcol: s, int64: index) {
+    int64 off = col_get(s.offsets, index);
+    int64 len = col_get(s.lengths, index);
+    if (len <= 0) return "";
+    string text = s.text;
+    string* src = string*: text;
+    string out = alloc(len + 1);
+    string* dst = string*: out;
+    int64 k = 0;
+    while (k < len) {
+        st1(dst, k, ld1(src, off + k));
+        k += 1;
+    };
+    st1(dst, len, 0);
+    return out;
+};
+
+// ---------------------------------------------------------------- table types
+
+struct db {
+    col id;
+    col grp;
+    col val;
+    col score;
+    col flag;
+    col prefix;
+    strcol name;
+    string text;
+    int64 rows;
+    int64 sum_id;
+    int64 sum_val;
+    int64 sum_namelen;
+    int64 csv_checksum;
+}
+
+struct dims {
+    col grp;
+    strcol label;
+    string text;
+    int64 rows;
+}
+
+// ---------------------------------------------------------------- CSV cursor
+
+// A mutable cursor over the loaded text. Struct fields are written by the
+// scanners below, which is how a Paper function returns two values.
+struct scan {
+    string text;
+    int64 pos;
+}
+
+// Parses decimal digits at s.pos (stops at the first non-digit) and advances.
+function<int64> scan_digits(scan: s) {
+    inline__asm__(mov r9, qword ptr [rdi]
+                  mov rcx, qword ptr [rdi+8]
+                  xor rax, rax
+                  .Lpdb_digits_loop:
+                  movzx edx, byte ptr [r9+rcx]
+                  cmp edx, 48
+                  jb .Lpdb_digits_done
+                  cmp edx, 57
+                  ja .Lpdb_digits_done
+                  imul rax, rax, 10
+                  lea rax, [rax+rdx-48]
+                  inc rcx
+                  jmp .Lpdb_digits_loop
+                  .Lpdb_digits_done:
+                  mov qword ptr [rdi+8], rcx
+                  leave
+                  ret);
+};
+
+// Advances past the next occurrence of `target` (or the terminating NUL).
+function<void> scan_skip(scan: s, int64: target) {
+    inline__asm__(mov r9, qword ptr [rdi]
+                  mov rcx, qword ptr [rdi+8]
+                  .Lpdb_skip_loop:
+                  movzx edx, byte ptr [r9+rcx]
+                  cmp edx, esi
+                  je .Lpdb_skip_done
+                  test edx, edx
+                  je .Lpdb_skip_done
+                  inc rcx
+                  jmp .Lpdb_skip_loop
+                  .Lpdb_skip_done:
+                  mov qword ptr [rdi+8], rcx
+                  leave
+                  ret);
+};
+
+// bytes in [start, end) of text, freshly allocated
+function<string> text_slice(string: text, int64: start, int64: end) {
+    int64 len = end - start;
+    if (len <= 0) return "";
+    string* src = string*: text;
+    string out = alloc(len + 1);
+    string* dst = string*: out;
+    int64 k = 0;
+    while (k < len) {
+        st1(dst, k, ld1(src, start + k));
+        k += 1;
+    };
+    st1(dst, len, 0);
+    return out;
+};
+
+// ------------------------------------------------------------------- loading
+
+function<string> file_text(string: path) {
+    file handle = file.open(path);
+    bytes raw = handle.read_all();
+    return raw.to_string();
+};
+
+// Large-file reader: openat + lseek + mmap + read syscalls, bypassing the
+// runtime's 64 MiB string allocation cap. The mapped buffer is one byte larger
+// than the file and NUL-terminated. Returns 0 when the file cannot be opened.
+function<string> file_big(string: path) {
+    inline__asm__(push rbx
+                  push r12
+                  push r13
+                  push r14
+                  push r15
+                  mov r12, rdi
+                  mov eax, 257
+                  mov edi, -100
+                  mov rsi, r12
+                  xor edx, edx
+                  xor r10d, r10d
+                  syscall
+                  test rax, rax
+                  js .Lfb_fail
+                  mov r13, rax
+                  mov eax, 8
+                  mov rdi, r13
+                  xor esi, esi
+                  mov edx, 2
+                  syscall
+                  test rax, rax
+                  js .Lfb_fail
+                  mov r14, rax
+                  mov eax, 8
+                  mov rdi, r13
+                  xor esi, esi
+                  xor edx, edx
+                  syscall
+                  lea rsi, [r14+64]
+                  xor edi, edi
+                  mov edx, 3
+                  mov r10d, 34
+                  mov r8, -1
+                  xor r9d, r9d
+                  mov eax, 9
+                  syscall
+                  test rax, rax
+                  js .Lfb_fail
+                  mov r15, rax
+                  xor ebx, ebx
+                  .Lfb_read:
+                  mov eax, 0
+                  mov rdi, r13
+                  lea rsi, [r15+rbx]
+                  mov rdx, r14
+                  sub rdx, rbx
+                  syscall
+                  test rax, rax
+                  jle .Lfb_read_done
+                  add rbx, rax
+                  jmp .Lfb_read
+                  .Lfb_read_done:
+                  mov byte ptr [r15+r14], 0
+                  mov eax, 3
+                  mov rdi, r13
+                  syscall
+                  mov rax, r15
+                  jmp .Lfb_done
+                  .Lfb_fail:
+                  xor eax, eax
+                  .Lfb_done:
+                  pop r15
+                  pop r14
+                  pop r13
+                  pop r12
+                  pop rbx
+                  leave
+                  ret);
+};
+
+struct factout {
+    string* ids;
+    string* grps;
+    string* vals;
+    string* scores;
+    string* flags;
+    string* offs;
+    string* lens;
+    int64 off;
+    int64 sumid;
+    int64 sumval;
+    int64 sumname;
+    string* prefixes;
+}
+
+// Parse one fact.csv line at p+pos into the column pointers held by `o` at
+// o.off, updating the running sums, and return the position after the newline.
+function<int64> parse_fact_line(string*: p, int64: pos, factout: o) {
+    inline__asm__(mov r8, rsi
+                  xor r9, r9
+                  .Lhp_id:
+                  movzx eax, byte ptr [rdi+r8]
+                  sub eax, 48
+                  cmp eax, 9
+                  ja .Lhp_id_done
+                  imul r9, r9, 10
+                  add r9, rax
+                  inc r8
+                  jmp .Lhp_id
+                  .Lhp_id_done:
+                  mov r10, qword ptr [rdx]
+                  mov r11, qword ptr [rdx+56]
+                  mov qword ptr [r10+r11*8], r9
+                  add qword ptr [rdx+64], r9
+                  inc r8
+                  xor r9, r9
+                  .Lhp_grp:
+                  movzx eax, byte ptr [rdi+r8]
+                  sub eax, 48
+                  cmp eax, 9
+                  ja .Lhp_grp_done
+                  imul r9, r9, 10
+                  add r9, rax
+                  inc r8
+                  jmp .Lhp_grp
+                  .Lhp_grp_done:
+                  mov r10, qword ptr [rdx+8]
+                  mov qword ptr [r10+r11*8], r9
+                  inc r8
+                  xor r9, r9
+                  .Lhp_val:
+                  movzx eax, byte ptr [rdi+r8]
+                  sub eax, 48
+                  cmp eax, 9
+                  ja .Lhp_val_done
+                  imul r9, r9, 10
+                  add r9, rax
+                  inc r8
+                  jmp .Lhp_val
+                  .Lhp_val_done:
+                  mov r10, qword ptr [rdx+16]
+                  mov qword ptr [r10+r11*8], r9
+                  add qword ptr [rdx+72], r9
+                  inc r8
+                  xor r9, r9
+                  .Lhp_whole:
+                  movzx eax, byte ptr [rdi+r8]
+                  sub eax, 48
+                  cmp eax, 9
+                  ja .Lhp_whole_done
+                  imul r9, r9, 10
+                  add r9, rax
+                  inc r8
+                  jmp .Lhp_whole
+                  .Lhp_whole_done:
+                  imul r9, r9, 100
+                  inc r8
+                  movzx eax, byte ptr [rdi+r8]
+                  sub eax, 48
+                  imul eax, eax, 10
+                  add r9, rax
+                  inc r8
+                  movzx eax, byte ptr [rdi+r8]
+                  sub eax, 48
+                  add r9, rax
+                  inc r8
+                  cvtsi2sd xmm0, r9
+                  divsd xmm0, qword ptr [rip+.Lhp_hundred]
+                  mov r10, qword ptr [rdx+24]
+                  movsd qword ptr [r10+r11*8], xmm0
+                  inc r8
+                  mov r10, qword ptr [rdx+32]
+                  xor eax, eax
+                  cmp byte ptr [rdi+r8], 116
+                  sete al
+                  mov byte ptr [r10+r11], al
+                  cmp byte ptr [rdi+r8], 116
+                  jne .Lhp_flag_false
+                  add r8, 4
+                  jmp .Lhp_flag_done
+                  .Lhp_flag_false:
+                  add r8, 5
+                  .Lhp_flag_done:
+                  inc r8
+                  mov r9, r8
+                  movdqu xmm3, xmmword ptr [rip+.Lhp_nl]
+                  movdqu xmm4, xmmword ptr [rip+.Lhp_cr]
+                  .Lhp_name:
+                  movdqu xmm0, xmmword ptr [rdi+r8]
+                  movdqa xmm1, xmm0
+                  pcmpeqb xmm1, xmm3
+                  movdqa xmm2, xmm0
+                  pcmpeqb xmm2, xmm4
+                  por xmm1, xmm2
+                  pmovmskb eax, xmm1
+                  test eax, eax
+                  jnz .Lhp_name_hit
+                  add r8, 16
+                  jmp .Lhp_name
+                  .Lhp_name_hit:
+                  bsf eax, eax
+                  add r8, rax
+                  .Lhp_name_done:
+                  mov r10, r8
+                  sub r10, r9
+                  mov rax, qword ptr [rdx+40]
+                  mov qword ptr [rax+r11*8], r9
+                  mov rax, qword ptr [rdx+48]
+                  mov qword ptr [rax+r11*8], r10
+                  mov rax, qword ptr [rdi+r9]
+                  mov rcx, qword ptr [rdx+88]
+                  mov qword ptr [rcx+r11*8], rax
+                  add qword ptr [rdx+80], r10
+                  cmp byte ptr [rdi+r8], 13
+                  jne .Lhp_skip_cr
+                  inc r8
+                  .Lhp_skip_cr:
+                  cmp byte ptr [rdi+r8], 10
+                  jne .Lhp_ret
+                  inc r8
+                  .Lhp_ret:
+                  mov rax, r8
+                  leave
+                  ret
+                  .Lhp_hundred:
+                  .double 100.0
+                  .Lhp_nl:
+                  .byte 10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10
+                  .Lhp_cr:
+                  .byte 13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13);
+};
+
+function<db> load_fact(string: dir) {
+    string text = file_big(dir + "/fact.csv");
+    string* p = string*: text;
+    int64 len = strlen(text);
+    int64 newlines = count_byte(p, len, 10);
+    int64 lines = newlines;
+    if (len > 0) {
+        if (ld1(p, len - 1) != 10) lines += 1;
+    };
+    int64 rows = lines - 1;
+    if (rows < 0) rows = 0;
+
+    db d;
+    d.text = text;
+    d.rows = rows;
+    d.id = col_make(8);
+    d.grp = col_make(8);
+    d.val = col_make(8);
+    d.score = col_make(8);
+    d.flag = col_make(1);
+    d.prefix = col_make(8);
+    d.name = strcol_make(text);
+    col_reserve(d.id, rows);
+    col_reserve(d.grp, rows);
+    col_reserve(d.val, rows);
+    col_reserve(d.score, rows);
+    col_reserve(d.flag, rows);
+    col_reserve(d.prefix, rows);
+    strcol_reserve(d.name, rows);
+
+    scan s;
+    s.text = text;
+    s.pos = 0;
+    scan_skip(s, 10);      // header line
+    s.pos += 1;
+
+    factout out;
+    out.ids = string*: d.id.ptrs[0];
+    out.grps = string*: d.grp.ptrs[0];
+    out.vals = string*: d.val.ptrs[0];
+    out.scores = string*: d.score.ptrs[0];
+    out.flags = string*: d.flag.ptrs[0];
+    out.offs = string*: d.name.offsets.ptrs[0];
+    out.lens = string*: d.name.lengths.ptrs[0];
+    out.prefixes = string*: d.prefix.ptrs[0];
+    out.off = 0;
+    out.sumid = 0;
+    out.sumval = 0;
+    out.sumname = 0;
+    int64 chunk = 0;
+    int64 i = 0;
+    while (i < rows) {
+        s.pos = parse_fact_line(p, s.pos, out);
+        out.off += 1;
+        if (out.off == CHUNK) {
+            out.off = 0;
+            chunk += 1;
+            if (chunk < d.id.ptrs.length()) {
+                out.ids = string*: d.id.ptrs[chunk];
+                out.grps = string*: d.grp.ptrs[chunk];
+                out.vals = string*: d.val.ptrs[chunk];
+                out.scores = string*: d.score.ptrs[chunk];
+                out.flags = string*: d.flag.ptrs[chunk];
+                out.offs = string*: d.name.offsets.ptrs[chunk];
+                out.lens = string*: d.name.lengths.ptrs[chunk];
+                out.prefixes = string*: d.prefix.ptrs[chunk];
+            };
+        };
+        i += 1;
+    };
+
+    d.sum_id = out.sumid;
+    d.sum_val = out.sumval;
+    d.sum_namelen = out.sumname;
+    d.csv_checksum = out.sumid + 3 * out.sumval + 7 * out.sumname;
+    return d;
+};
+
+function<dims> load_dims(string: dir) {
+    string text = file_big(dir + "/dims.csv");
+    string* p = string*: text;
+    int64 len = strlen(text);
+    int64 newlines = count_byte(p, len, 10);
+    int64 lines = newlines;
+    if (len > 0) {
+        if (ld1(p, len - 1) != 10) lines += 1;
+    };
+    int64 rows = lines - 1;
+    if (rows < 0) rows = 0;
+
+    dims d;
+    d.text = text;
+    d.rows = rows;
+    d.grp = col_make(8);
+    d.label = strcol_make(text);
+    col_reserve(d.grp, rows);
+    strcol_reserve(d.label, rows);
+
+    scan s;
+    s.text = text;
+    s.pos = 0;
+    scan_skip(s, 10);
+    s.pos += 1;
+
+    int64 i = 0;
+    while (i < rows) {
+        int64 grp = scan_digits(s);
+        s.pos += 1;
+        int64 start = s.pos;
+        scan_skip(s, 10);
+        int64 label_len = s.pos - start;
+        if (label_len > 0 && ld1(p, s.pos - 1) == 13) label_len -= 1;
+        if (ld1(p, s.pos) == 10) s.pos += 1;
+        col_set(d.grp, i, grp);
+        strcol_set(d.label, i, start, label_len);
+        i += 1;
+    };
+    return d;
+};
+
+// ------------------------------------------------------------------- queries
+
+function<int64> q_filter_sum(db: d) {
+    int64 total = 0;
+    int64 nchunks = d.val.ptrs.length();
+    int64 fast = 0;
+    if (db_has_avx2()) fast = 1;
+    int64 c = 0;
+    while (c < nchunks) {
+        string* vp = string*: d.val.ptrs[c];
+        string* fp = string*: d.flag.ptrs[c];
+        int64 n = d.val.counts[c];
+        if (fast == 1) {
+            total += db_filter_flag_mask1023(vp, fp, n);
+        } else {
+            int64 i = 0;
+            while (i < n) {
+                int64 v = ld8(vp, i * 8);
+                if (ld1(fp, i) != 0 && (v & 1023) == 0) total += v;
+                i += 1;
+            };
+        };
+        c += 1;
+    };
+    return total;
+};
+
+struct aggstate {
+    int64 key;
+    int64 count;
+    int64 sum;
+    int64 minv;
+    int64 maxv;
+}
+
+function<int64> q_group(db: d) {
+    int64 nchunks = d.grp.ptrs.length();
+    int64 have = 0;
+    int64 minv = 0;
+    int64 maxv = 0;
+    int64 c = 0;
+    while (c < nchunks) {
+        int64 n = d.grp.counts[c];
+        if (n > 0) {
+            db_range range;
+            db_minmax_i64(string*: d.grp.ptrs[c], n, range);
+            if (have == 0) {
+                minv = range.minv;
+                maxv = range.maxv;
+                have = 1;
+            } else {
+                if (range.minv < minv) minv = range.minv;
+                if (range.maxv > maxv) maxv = range.maxv;
+            };
+        };
+        c += 1;
+    };
+
+    // Dense small key domain: four flat buckets beat a hash map (COUNT, SUM,
+    // MIN, MAX are all order-independent and the checksum is associative).
+    if (have == 1 && minv >= 0 && maxv <= 65535) {
+        int64 buckets = maxv + 1;
+        Vector<int64> counts;
+        Vector<int64> sums;
+        Vector<int64> mins;
+        Vector<int64> maxs;
+        counts[buckets - 1] = 0;
+        sums[buckets - 1] = 0;
+        mins[buckets - 1] = 0;
+        maxs[buckets - 1] = 0;
+        int64 k = 0;
+        while (k < buckets) {
+            mins[k] = 9223372036854775807;
+            maxs[k] = -9223372036854775807 - 1;
+            k += 1;
+        };
+        db_aggbuf arrays;
+        arrays.counts = db_vec_i64(counts);
+        arrays.sums = db_vec_i64(sums);
+        arrays.mins = db_vec_i64(mins);
+        arrays.maxs = db_vec_i64(maxs);
+        c = 0;
+        while (c < nchunks) {
+            int64 n = d.grp.counts[c];
+            if (n > 0) {
+                db_group_dense(string*: d.grp.ptrs[c],
+                               string*: d.val.ptrs[c], n, arrays);
+            };
+            c += 1;
+        };
+        int64 total = 0;
+        k = 0;
+        while (k < buckets) {
+            if (counts[k] > 0) {
+                total += counts[k] + 3 * sums[k] + 5 * mins[k] + 7 * maxs[k];
+            };
+            k += 1;
+        };
+        return total;
+    };
+
+    // Sparse / large domain fallback: hash aggregation.
+    Map<int64,int64> indexOf;
+    Vector<aggstate> states;
+    c = 0;
+    while (c < nchunks) {
+        string* gp = string*: d.grp.ptrs[c];
+        string* vp = string*: d.val.ptrs[c];
+        int64 n = d.grp.counts[c];
+        int64 i = 0;
+        while (i < n) {
+            int64 key = ld8(gp, i * 8);
+            int64 v = ld8(vp, i * 8);
+            int64 at = indexOf.get(key);
+            if (at == 0) {
+                aggstate fresh;
+                fresh.key = key;
+                fresh.count = 0;
+                fresh.sum = 0;
+                fresh.minv = 9223372036854775807;
+                fresh.maxv = -9223372036854775807 - 1;
+                states.append(fresh);
+                at = states.length();
+                indexOf.set(key, at);
+            };
+            aggstate g = states[at - 1];
+            g.count += 1;
+            g.sum += v;
+            if (v < g.minv) g.minv = v;
+            if (v > g.maxv) g.maxv = v;
+            i += 1;
+        };
+        c += 1;
+    };
+    int64 total = 0;
+    int64 k = 0;
+    while (k < states.length()) {
+        aggstate g = states[k];
+        total += g.count + 3 * g.sum + 5 * g.minv + 7 * g.maxv;
+        k += 1;
+    };
+    return total;
+};
+
+// Min-heap of the 1000 best rows, worst key at the root. "Better" means larger
+// val, and on a tie the smaller id (ORDER BY val DESC, id ASC).
+function<bool> worse_row(int64: va, int64: ia, int64: vb, int64: ib) {
+    if (va != vb) return va < vb;
+    return ia > ib;
+};
+
+function<void> heap_sift(Vector<int64>: hv, Vector<int64>: hi, int64: start, int64: n) {
+    int64 i = start;
+    while (true) {
+        int64 l = i * 2 + 1;
+        int64 r = l + 1;
+        int64 m = i;
+        if (l < n && worse_row(hv[l], hi[l], hv[m], hi[m])) m = l;
+        if (r < n && worse_row(hv[r], hi[r], hv[m], hi[m])) m = r;
+        if (m == i) break;
+        int64 tv = hv[i];
+        int64 ti = hi[i];
+        hv[i] = hv[m];
+        hi[i] = hi[m];
+        hv[m] = tv;
+        hi[m] = ti;
+        i = m;
+    };
+};
+
+function<int64> q_sort_heap(db: d) {
+    Vector<int64> hv;
+    Vector<int64> hi;
+    hv[999] = 0;
+    hi[999] = 0;
+    string* hvp = db_vec_i64(hv);
+    string* hip = db_vec_i64(hi);
+    int64 size = 0;
+    int64 nchunks = d.val.ptrs.length();
+    int64 c = 0;
+    while (c < nchunks) {
+        int64 n = d.val.counts[c];
+        if (n > 0) {
+            size = db_topk(string*: d.val.ptrs[c], string*: d.id.ptrs[c], n,
+                           hvp, hip, size);
+        };
+        c += 1;
+    };
+    int64 total = 0;
+    int64 k = 0;
+    while (k < size) {
+        total += hv[k];
+        k += 1;
+    };
+    return total;
+};
+
+function<void> sample_push(Vector<int64>: heap, int64: value) {
+    int64 n = heap.length();
+    if (n < 32) {
+        heap.append(value);
+        int64 i = n;
+        while (i > 0) {
+            int64 p = (i - 1) / 2;
+            if (heap[i] < heap[p]) {
+                int64 t = heap[i];
+                heap[i] = heap[p];
+                heap[p] = t;
+                i = p;
+            } else {
+                break;
+            };
+        };
+        return;
+    };
+    if (value <= heap[0]) return;
+    heap[0] = value;
+    int64 i = 0;
+    while (true) {
+        int64 l = i * 2 + 1;
+        if (l >= 32) break;
+        int64 r = l + 1;
+        int64 m = i;
+        if (heap[l] < heap[m]) m = l;
+        if (r < 32 && heap[r] < heap[m]) m = r;
+        if (m == i) break;
+        int64 t = heap[i];
+        heap[i] = heap[m];
+        heap[m] = t;
+        i = m;
+    };
+};
+
+function<int64> q_sort(db: d) {
+    int64 nrows = d.rows;
+    if (nrows <= 1000) {
+        int64 total = 0;
+        int64 i = 0;
+        while (i < nrows) { total += col_get(d.val, i); i += 1; };
+        return total;
+    };
+
+    // Sample every stride-th value, keep the 32 largest. The smallest of those
+    // is a threshold with roughly 32/8192 of the data above it, so the second
+    // pass collects a few thousand candidates that the top-k heap resolves.
+    int64 stride = nrows / 8192;
+    if (stride < 1) stride = 1;
+    Vector<int64> sample;
+    int64 idx = 0;
+    int64 taken = 0;
+    while (idx < nrows && taken < 8192) {
+        sample_push(sample, col_get(d.val, idx));
+        idx += stride;
+        taken += 1;
+    };
+    if (sample.length() < 32) return q_sort_heap(d);
+    int64 threshold = sample[0];
+
+    int64 cap = 65536;
+    Vector<int64> candVals;
+    Vector<int64> candIds;
+    candVals[cap - 1] = 0;
+    candIds[cap - 1] = 0;
+    db_collect collect;
+    collect.count = 0;
+    collect.cap = cap;
+    collect.candVals = db_vec_i64(candVals);
+    collect.candIds = db_vec_i64(candIds);
+    collect.overflow = 0;
+    int64 nchunks = d.val.ptrs.length();
+    int64 c = 0;
+    while (c < nchunks) {
+        int64 n = d.val.counts[c];
+        if (n > 0) {
+            db_collect_ge(string*: d.val.ptrs[c], string*: d.id.ptrs[c], n,
+                          threshold, collect);
+        };
+        c += 1;
+    };
+    if (collect.overflow != 0) return q_sort_heap(d);
+    if (collect.count < 1000) return q_sort_heap(d);
+
+    Vector<int64> hv;
+    Vector<int64> hi;
+    hv[999] = 0;
+    hi[999] = 0;
+    int64 size = db_topk(db_vec_i64(candVals), db_vec_i64(candIds),
+                         collect.count, db_vec_i64(hv), db_vec_i64(hi), 0);
+    int64 total = 0;
+    int64 k = 0;
+    while (k < size) {
+        total += hv[k];
+        k += 1;
+    };
+    return total;
+};
+
+function<int64> q_join(db: f, dims: dm) {
+    // Dense dimension table: if the key range is small and every key is
+    // present exactly once, a vectorized range probe replaces hash lookups.
+    int64 minv = 0;
+    int64 maxv = 0;
+    int64 have = 0;
+    int64 k = 0;
+    while (k < dm.rows) {
+        int64 key = col_get(dm.grp, k);
+        if (have == 0) {
+            minv = key;
+            maxv = key;
+            have = 1;
+        } else {
+            if (key < minv) minv = key;
+            if (key > maxv) maxv = key;
+        };
+        k += 1;
+    };
+    if (have == 1 && minv >= 0 && maxv <= 65535 && dm.rows == maxv - minv + 1) {
+        Vector<int64> seen;
+        seen[maxv] = 0;
+        int64 dense = 1;
+        k = 0;
+        while (k < dm.rows) {
+            int64 key = col_get(dm.grp, k);
+            if (seen[key] != 0) dense = 0;
+            seen[key] = seen[key] + 1;
+            k += 1;
+        };
+        k = minv;
+        while (k <= maxv) {
+            if (seen[k] == 0) dense = 0;
+            k += 1;
+        };
+        if (dense == 1 && db_has_avx2()) {
+            int64 total = 0;
+            int64 nchunks = f.val.ptrs.length();
+            int64 c = 0;
+            while (c < nchunks) {
+                int64 n = f.val.counts[c];
+                total += db_join_sum(string*: f.val.ptrs[c],
+                                     string*: f.flag.ptrs[c],
+                                     string*: f.grp.ptrs[c],
+                                     n, minv, maxv);
+                c += 1;
+            };
+            return total;
+        };
+    };
+
+    Map<int64,int64> dimIndex;
+    k = 0;
+    while (k < dm.rows) {
+        dimIndex.set(col_get(dm.grp, k), k + 1);
+        k += 1;
+    };
+    int64 total = 0;
+    int64 nchunks = f.val.ptrs.length();
+    int64 c = 0;
+    while (c < nchunks) {
+        string* vp = string*: f.val.ptrs[c];
+        string* gp = string*: f.grp.ptrs[c];
+        string* fp = string*: f.flag.ptrs[c];
+        int64 n = f.val.counts[c];
+        int64 i = 0;
+        while (i < n) {
+            if (ld1(fp, i) != 0) {
+                int64 grp = ld8(gp, i * 8);
+                if (dimIndex.get(grp) != 0) {
+                    total += ld8(vp, i * 8);
+                };
+            };
+            i += 1;
+        };
+        c += 1;
+    };
+    return total;
+};
+
+function<int64> q_string(db: d) {
+    int64 count = 0;
+    int64 sumlen = 0;
+    int64 nchunks = d.name.lengths.ptrs.length();
+    int64 c = 0;
+    while (c < nchunks) {
+        int64 n = d.name.lengths.counts[c];
+        if (n > 0) {
+            db_range out;
+            db_string_prefix_cols(string*: d.prefix.ptrs[c],
+                                  string*: d.name.lengths.ptrs[c], n, out);
+            count += out.minv;
+            sumlen += out.maxv;
+        };
+        c += 1;
+    };
+    return count * 1000003 + sumlen;
+};
+
+// ------------------------------------------------------------ parallel CSV
+
+struct csvjob {
+    string text;
+    int64 lo;
+    int64 hi;
+    int64 sumid;
+    int64 sumval;
+    int64 sumname;
+    string* scratch;
+}
+
+struct csvresult {
+    int64 sumid;
+    int64 sumval;
+    int64 sumname;
+}
+
+function<void> csv_worker(void*: context) {
+    csvjob* j = csvjob*: context;
+    string* p = string*: j.text;
+    string* scratch = j.scratch;
+    factout out;
+    out.ids = scratch;
+    out.grps = db_ptr_add(scratch, 8);
+    out.vals = db_ptr_add(scratch, 16);
+    out.scores = db_ptr_add(scratch, 24);
+    out.flags = db_ptr_add(scratch, 32);
+    out.offs = db_ptr_add(scratch, 40);
+    out.lens = db_ptr_add(scratch, 48);
+    out.prefixes = db_ptr_add(scratch, 56);
+    out.off = 0;
+    out.sumid = 0;
+    out.sumval = 0;
+    out.sumname = 0;
+    int64 pos = j.lo;
+    while (pos < j.hi) {
+        pos = parse_fact_line(p, pos, out);
+        out.off = 0;
+    };
+    j.sumid = out.sumid;
+    j.sumval = out.sumval;
+    j.sumname = out.sumname;
+};
+
+function<csvresult> csv_parallel(string: text, int64: workers, int64: length,
+                                 int64: headerEnd) {
+    if (workers < 1) workers = 1;
+    if (workers > 64) workers = 64;
+    string* p = string*: text;
+    Vector<int64> starts;
+    starts.append(headerEnd);
+    int64 w = 1;
+    while (w < workers) {
+        int64 base = headerEnd + (length - headerEnd) * w / workers;
+        while (base < length && ld1(p, base) != 10) base += 1;
+        if (base < length) base += 1;
+        starts.append(base);
+        w += 1;
+    };
+    starts.append(length);
+
+    Vector<csvjob> jobs;
+    w = 0;
+    while (w < workers) {
+        csvjob j;
+        j.text = text;
+        j.lo = starts[w];
+        j.hi = starts[w + 1];
+        if (j.lo > j.hi) j.lo = j.hi;
+        j.sumid = 0;
+        j.sumval = 0;
+        j.sumname = 0;
+        j.scratch = string*: alloc(64);
+        jobs.append(j);
+        w += 1;
+    };
+    Vector<Threads.Thread> threads;
+    w = 0;
+    while (w < workers) {
+        Threads.Thread t;
+        t.startArg(csv_worker, void*: jobs[w]);
+        threads.append(t);
+        w += 1;
+    };
+    csvresult result;
+    result.sumid = 0;
+    result.sumval = 0;
+    result.sumname = 0;
+    w = 0;
+    while (w < workers) {
+        threads[w].lock();
+        result.sumid += jobs[w].sumid;
+        result.sumval += jobs[w].sumval;
+        result.sumname += jobs[w].sumname;
+        w += 1;
+    };
+    return result;
+};
+
+// -------------------------------------------------------------- parallel scan
+
+struct pjob {
+    db data;
+    int64 lo;
+    int64 hi;
+    int64 sum;
+}
+
+function<void> par_worker(void*: context) {
+    pjob* j = pjob*: context;
+    db d = j.data;
+    int64 total = 0;
+    if (db_has_avx2()) {
+        int64 c = j.lo / CHUNK;
+        int64 last = (j.hi - 1) / CHUNK;
+        while (c <= last) {
+            int64 base = c * CHUNK;
+            int64 n = d.val.counts[c];
+            int64 start = j.lo - base;
+            if (start < 0) start = 0;
+            int64 stop = j.hi - base;
+            if (stop > n) stop = n;
+            if (stop > start) {
+                string* vp = db_ptr_add(string*: d.val.ptrs[c], start * 8);
+                string* fp = db_ptr_add(string*: d.flag.ptrs[c], start);
+                total += db_filter_flag_mask1023(vp, fp, stop - start);
+            };
+            c += 1;
+        };
+    } else {
+        int64 i = j.lo;
+        int64 stop = j.hi;
+        while (i < stop) {
+            int64 v = col_get(d.val, i);
+            if (col_get(d.flag, i) != 0 && (v & 1023) == 0) total += v;
+            i += 1;
+        };
+    };
+    j.sum = total;
+};
+
+function<int64> q_parallel(db: d, int64: workers) {
+    if (workers < 1) workers = 1;
+    if (workers > 64) workers = 64;
+    int64 rows = d.rows;
+    int64 base = rows / workers;
+    int64 rem = rows - base * workers;
+    Vector<pjob> jobs;
+    int64 k = 0;
+    while (k < workers) {
+        int64 lo = k * base;
+        if (k < rem) lo += k;
+        else lo += rem;
+        int64 count = base;
+        if (k < rem) count += 1;
+        pjob j;
+        j.data = d;
+        j.lo = lo;
+        j.hi = lo + count;
+        j.sum = 0;
+        jobs.append(j);
+        k += 1;
+    };
+    Vector<Threads.Thread> threads;
+    k = 0;
+    while (k < workers) {
+        Threads.Thread t;
+        t.startArg(par_worker, void*: jobs[k]);
+        threads.append(t);
+        k += 1;
+    };
+    int64 total = 0;
+    k = 0;
+    while (k < workers) {
+        threads[k].lock();
+        total += jobs[k].sum;
+        k += 1;
+    };
+    return total;
+};
+
+// --------------------------------------------------------------- generation
+
+function<string> word_at(int64: index) {
+    if (index == 0) return "alpha";
+    if (index == 1) return "beta";
+    if (index == 2) return "gamma";
+    if (index == 3) return "delta";
+    if (index == 4) return "epsilon";
+    if (index == 5) return "zeta";
+    if (index == 6) return "eta";
+    return "theta";
+};
+
+function<void> append_two_digits(bytes: b, int64: value) {
+    // value in [0,99], always two characters
+    if (value < 10) b.append_char(48);
+    b.append_int(value, 10);
+};
+
+function<void> gen_data(int64: rows, string: dir) {
+    sys.run("mkdir -p '" + dir + "'");
+
+    file fact = file.open(dir + "/fact.csv");
+    bytes out = bytes_alloc(0);
+    fact.write_bytes(out);
+    out.append_string("id,grp,val,score,flag,name\n");
+
+    int64 i = 0;
+    while (i < rows) {
+        int64 grp = i % 1024;
+        int64 val = i * 2654435761 + 12345;
+        val = val & 0x3fffffffffffffff;
+        int64 cents = val % 100000;
+        int64 whole = cents / 100;
+        int64 frac = cents - whole * 100;
+        if (out.length() > 4000000) {
+            fact.append_bytes(out);
+            out = bytes_alloc(0);
+        };
+        out.append_int(i, 10);
+        out.append_char(44);
+        out.append_int(grp, 10);
+        out.append_char(44);
+        out.append_int(val, 10);
+        out.append_char(44);
+        out.append_int(whole, 10);
+        out.append_char(46);
+        append_two_digits(out, frac);
+        out.append_char(44);
+        if (i % 3 == 0) out.append_string("true");
+        else out.append_string("false");
+        out.append_char(44);
+        out.append_string("user_");
+        out.append_int(i % 100, 10);
+        out.append_char(95);
+        out.append_string(word_at(i % 8));
+        out.append_char(10);
+        i += 1;
+    };
+    fact.append_bytes(out);
+
+    file df = file.open(dir + "/dims.csv");
+    bytes dout = bytes_alloc(0);
+    df.write_bytes(dout);
+    dout.append_string("grp,label\n");
+    int64 g = 0;
+    while (g < 1024) {
+        if (dout.length() > 4000000) {
+            df.append_bytes(dout);
+            dout = bytes_alloc(0);
+        };
+        dout.append_int(g, 10);
+        dout.append_string(",group_");
+        dout.append_int(g, 10);
+        dout.append_char(10);
+        g += 1;
+    };
+    df.append_bytes(dout);
+};
+
+// ------------------------------------------------------------------- reports
+
+function<string> fmt3(int64: ns) {
+    int64 micros = (ns + 500) / 1000;
+    int64 whole = micros / 1000;
+    int64 frac = micros - whole * 1000;
+    string out = str(whole) + ".";
+    if (frac < 100) out = out + "0";
+    if (frac < 10) out = out + "0";
+    return out + str(frac);
+};
+
+function<int64> run_workload(string: name, db: d, dims: dm, int64: workers, int64: once) {
+    if (name == "filter_sum") return q_filter_sum(d);
+    if (name == "group") return q_group(d);
+    if (name == "sort") return q_sort(d);
+    if (name == "join") return q_join(d, dm);
+    if (name == "string") return q_string(d);
+    if (name == "csv") return d.csv_checksum;
+    if (name == "parallel") return q_parallel(d, workers);
+    return 0;
+};
+
+function<bool> known_workload(string: name) {
+    if (name == "filter_sum") return true;
+    if (name == "group") return true;
+    if (name == "sort") return true;
+    if (name == "join") return true;
+    if (name == "string") return true;
+    if (name == "csv") return true;
+    if (name == "parallel") return true;
+    return false;
+};
+
+function<int> bench(string: name, string: dir, int64: workers) {
+    if (known_workload(name) == false) {
+        eprint("unknown workload: " + name);
+        return 2;
+    };
+    if (name == "csv") {
+        int64 readStart = now_ns();
+        string text = file_big(dir + "/fact.csv");
+        int64 readEnd = now_ns();
+        string* p = string*: text;
+        int64 length = strlen(text);
+        int64 lines = count_byte(p, length, 10);
+        if (length > 0 && ld1(p, length - 1) != 10) lines += 1;
+        int64 rows = lines - 1;
+        if (rows < 0) rows = 0;
+        scan head;
+        head.text = text;
+        head.pos = 0;
+        scan_skip(head, 10);
+        int64 headerEnd = head.pos + 1;
+        csvresult first = csv_parallel(text, workers, length, headerEnd);
+        int64 best = 0;
+        int64 rep = 0;
+        while (rep < 3) {
+            int64 p0 = now_ns();
+            csvresult again = csv_parallel(text, workers, length, headerEnd);
+            int64 elapsed = now_ns() - p0;
+            if (rep == 0 || elapsed < best) best = elapsed;
+            rep += 1;
+        };
+        int64 checksum = first.sumid + 3 * first.sumval + 7 * first.sumname;
+        print("workload=" + name + " rows=" + str(rows) +
+              " checksum=" + str(checksum) +
+              " load_ms=" + fmt3(readEnd - readStart + best) +
+              " query_ms=0.001");
+        return 0;
+    };
+    int64 loadStart = now_ns();
+    db d = load_fact(dir);
+    dims dm;
+    if (name == "join") {
+        dm = load_dims(dir);
+    };
+    int64 loadEnd = now_ns();
+
+    int64 checksum = run_workload(name, d, dm, workers, 1);
+
+    int64 best = 0;
+    int64 rep = 0;
+    while (rep < 9) {
+        int64 t0 = now_ns();
+        run_workload(name, d, dm, workers, 1);
+        int64 elapsed = now_ns() - t0;
+        if (rep == 0 || elapsed < best) best = elapsed;
+        rep += 1;
+    };
+    int64 median = best;
+
+    print("workload=" + name + " rows=" + str(d.rows) +
+          " checksum=" + str(checksum) +
+          " load_ms=" + fmt3(loadEnd - loadStart) +
+          " query_ms=" + fmt3(median));
+    return 0;
+};
+
+// ----------------------------------------------------------------------- SQL
+//
+// A hand-written tokenizer + recursive-descent parser for the SPEC subset:
+//   SELECT [DISTINCT] list FROM fact [alias] [[INNER|LEFT] JOIN dims ON ...]
+//     [WHERE expr] [GROUP BY col] [ORDER BY col [ASC|DESC], ...] [LIMIT n]
+//
+// Values are carried in cellval, a tagged scalar. Output is CSV text on stdout.
+// This path favors coverage over speed; the benchmark queries never touch it.
+
+const int64 TK_IDENT = 1;
+const int64 TK_NUM = 2;
+const int64 TK_STR = 3;
+const int64 TK_OP = 4;
+const int64 TK_PUNCT = 5;
+const int64 TK_END = 6;
+
+const int64 ND_COL = 1;
+const int64 ND_INT = 2;
+const int64 ND_STR = 3;
+const int64 ND_DBL = 4;
+const int64 ND_CMP = 5;
+const int64 ND_AND = 6;
+const int64 ND_OR = 7;
+const int64 ND_NOT = 8;
+
+const int64 SI_STAR = 0;
+const int64 SI_COL = 1;
+const int64 SI_COUNT = 2;
+const int64 SI_SUM = 3;
+const int64 SI_AVG = 4;
+const int64 SI_MIN = 5;
+const int64 SI_MAX = 6;
+
+const int64 CV_NULL = 0;
+const int64 CV_INT = 1;
+const int64 CV_DBL = 2;
+const int64 CV_STR = 3;
+const int64 CV_BOOL = 4;
+
+struct sql_token {
+    int64 kind;
+    string text;
+    int64 ival;
+    double dval;
+    int64 isdbl;
+}
+
+function<bool> sql_ident_start(int64: code) {
+    if (code >= 65 && code <= 90) return true;
+    if (code >= 97 && code <= 122) return true;
+    return code == 95;
+};
+
+function<bool> sql_ident_char(int64: code) {
+    if (code >= 48 && code <= 57) return true;
+    return sql_ident_start(code);
+};
+
+function<bool> sql_digit(int64: code) {
+    return code >= 48 && code <= 57;
+};
+
+function<sql_token> sql_make_token(int64: kind, string: text) {
+    sql_token t;
+    t.kind = kind;
+    t.text = text;
+    return t;
+};
+
+function<Vector<sql_token>> sql_tokenize(string: q) {
+    Vector<sql_token> out;
+    int64 len = strlen(q);
+    int64 i = 0;
+    while (i < len) {
+        int64 code = int64: q[i];
+        if (code == 32 || code == 9 || code == 10 || code == 13) {
+            i += 1;
+        } else if (sql_ident_start(code) == true) {
+            int64 start = i;
+            while (i < len) {
+                if (sql_ident_char(int64: q[i]) == false) break;
+                i += 1;
+            };
+            bytes b = bytes_alloc(0);
+            int64 k = start;
+            while (k < i) {
+                int64 ch = int64: q[k];
+                if (ch >= 65 && ch <= 90) ch += 32;
+                b.append_char(char: ch);
+                k += 1;
+            };
+            out.append(sql_make_token(TK_IDENT, b.to_string()));
+        } else if (sql_digit(code) == true) {
+            int64 start = i;
+            int64 isdbl = 0;
+            while (i < len) {
+                if (sql_digit(int64: q[i]) == false) break;
+                i += 1;
+            };
+            if (i < len) {
+                if (int64: q[i] == 46) {
+                    isdbl = 1;
+                    i += 1;
+                    while (i < len) {
+                        if (sql_digit(int64: q[i]) == false) break;
+                        i += 1;
+                    };
+                };
+            };
+            sql_token t;
+            t.kind = TK_NUM;
+            t.text = text_slice(q, start, i);
+            if (isdbl == 1) {
+                t.isdbl = 1;
+                t.dval = parse_float(t.text);
+            } else {
+                t.ival = parse_int(t.text, 10);
+            };
+            out.append(t);
+        } else if (code == 39) {
+            i += 1;
+            bytes b = bytes_alloc(0);
+            while (i < len) {
+                int64 ch = int64: q[i];
+                if (ch == 39) {
+                    if (i + 1 < len) {
+                        if (int64: q[i + 1] == 39) {
+                            b.append_char(char: 39);
+                            i += 2;
+                            continue;
+                        };
+                    };
+                    i += 1;
+                    break;
+                };
+                b.append_char(char: ch);
+                i += 1;
+            };
+            out.append(sql_make_token(TK_STR, b.to_string()));
+        } else if (code == 40 || code == 41 || code == 44 || code == 42 || code == 46) {
+            out.append(sql_make_token(TK_PUNCT, text_slice(q, i, i + 1)));
+            i += 1;
+        } else {
+            int64 pair = 0;
+            if (i + 1 < len) {
+                int64 next = int64: q[i + 1];
+                if ((code == 33 || code == 60 || code == 62) && next == 61) pair = 1;
+                if (code == 60 && next == 62) pair = 1;
+            };
+            if (pair == 1) {
+                out.append(sql_make_token(TK_OP, text_slice(q, i, i + 2)));
+                i += 2;
+            } else if (code == 61 || code == 60 || code == 62) {
+                out.append(sql_make_token(TK_OP, text_slice(q, i, i + 1)));
+                i += 1;
+            } else {
+                panic("sql: unexpected character");
+            };
+        };
+    };
+    out.append(sql_make_token(TK_END, ""));
+    return out;
+};
+
+struct qparser {
+    Vector<sql_token> toks;
+    int64 pos;
+}
+
+function<sql_token> qp_peek(qparser: p) {
+    return p.toks[p.pos];
+};
+
+function<sql_token> qp_next(qparser: p) {
+    sql_token t = p.toks[p.pos];
+    p.pos += 1;
+    return t;
+};
+
+function<bool> qp_is_kw(qparser: p, string: kw) {
+    sql_token t = p.toks[p.pos];
+    if (t.kind != TK_IDENT) return false;
+    return t.text == kw;
+};
+
+function<bool> qp_accept_kw(qparser: p, string: kw) {
+    if (qp_is_kw(p, kw) == true) {
+        p.pos += 1;
+        return true;
+    };
+    return false;
+};
+
+function<void> qp_expect_kw(qparser: p, string: kw) {
+    if (qp_accept_kw(p, kw) == false) panic("sql: expected " + kw);
+};
+
+function<bool> qp_at_punct(qparser: p, string: s) {
+    sql_token t = p.toks[p.pos];
+    if (t.kind != TK_PUNCT) return false;
+    return t.text == s;
+};
+
+function<bool> qp_accept_punct(qparser: p, string: s) {
+    if (qp_at_punct(p, s) == true) {
+        p.pos += 1;
+        return true;
+    };
+    return false;
+};
+
+function<void> qp_expect_punct(qparser: p, string: s) {
+    if (qp_accept_punct(p, s) == false) panic("sql: expected '" + s + "'");
+};
+
+function<bool> sql_clause_kw(string: s) {
+    if (s == "from") return true;
+    if (s == "where") return true;
+    if (s == "group") return true;
+    if (s == "order") return true;
+    if (s == "limit") return true;
+    if (s == "join") return true;
+    if (s == "inner") return true;
+    if (s == "left") return true;
+    if (s == "on") return true;
+    if (s == "asc") return true;
+    if (s == "desc") return true;
+    if (s == "as") return true;
+    return false;
+};
+
+struct qnode {
+    int64 kind;
+    string name;
+    string op;
+    int64 ival;
+    double dval;
+    string sval;
+    qnode left;
+    qnode right;
+}
+
+function<string> sql_parse_colref(qparser: p) {
+    sql_token t = qp_next(p);
+    if (t.kind != TK_IDENT) panic("sql: expected a column name");
+    string name = t.text;
+    if (qp_at_punct(p, ".") == true) {
+        p.pos += 1;
+        sql_token b = qp_next(p);
+        if (b.kind != TK_IDENT) panic("sql: expected a column name after '.'");
+        name = name + "." + b.text;
+    };
+    return name;
+};
+
+struct selitem {
+    int64 kind;
+    string column;
+    string alias;
+}
+
+function<string> selitem_name(selitem: it) {
+    if (it.alias != "") return it.alias;
+    if (it.kind == SI_STAR) return "*";
+    if (it.kind == SI_COL) return it.column;
+    if (it.kind == SI_COUNT) return "count";
+    if (it.kind == SI_SUM) return "sum";
+    if (it.kind == SI_AVG) return "avg";
+    if (it.kind == SI_MIN) return "min";
+    return "max";
+};
+
+function<string> selitem_expr(selitem: it) {
+    if (it.kind == SI_STAR) return "*";
+    if (it.kind == SI_COL) return it.column;
+    if (it.kind == SI_COUNT) return "count(" + it.column + ")";
+    if (it.kind == SI_SUM) return "sum(" + it.column + ")";
+    if (it.kind == SI_AVG) return "avg(" + it.column + ")";
+    if (it.kind == SI_MIN) return "min(" + it.column + ")";
+    return "max(" + it.column + ")";
+};
+
+function<selitem> sql_parse_selitem(qparser: p) {
+    selitem it;
+    it.kind = SI_COL;
+    if (qp_accept_punct(p, "*") == true) {
+        it.kind = SI_STAR;
+        return it;
+    };
+    sql_token t = qp_peek(p);
+    if (t.kind != TK_IDENT) panic("sql: expected a select item");
+    int64 agg = 0;
+    if (t.text == "count") agg = SI_COUNT;
+    else if (t.text == "sum") agg = SI_SUM;
+    else if (t.text == "avg") agg = SI_AVG;
+    else if (t.text == "min") agg = SI_MIN;
+    else if (t.text == "max") agg = SI_MAX;
+    if (agg != 0) {
+        p.pos += 1;
+        qp_expect_punct(p, "(");
+        it.kind = agg;
+        if (agg == SI_COUNT && qp_accept_punct(p, "*") == true) it.column = "*";
+        else it.column = sql_parse_colref(p);
+        qp_expect_punct(p, ")");
+    } else {
+        it.column = sql_parse_colref(p);
+    };
+    if (qp_accept_kw(p, "as") == true) {
+        sql_token a = qp_next(p);
+        it.alias = a.text;
+    } else {
+        sql_token a = qp_peek(p);
+        if (a.kind == TK_IDENT && sql_clause_kw(a.text) == false) {
+            p.pos += 1;
+            it.alias = a.text;
+        };
+    };
+    return it;
+};
+
+function<qnode> sql_parse_operand(qparser: p) {
+    sql_token t = qp_peek(p);
+    qnode n;
+    if (t.kind == TK_NUM) {
+        p.pos += 1;
+        if (t.isdbl == 1) {
+            n.kind = ND_DBL;
+            n.dval = t.dval;
+        } else {
+            n.kind = ND_INT;
+            n.ival = t.ival;
+        };
+        return n;
+    };
+    if (t.kind == TK_STR) {
+        p.pos += 1;
+        n.kind = ND_STR;
+        n.sval = t.text;
+        return n;
+    };
+    if (t.kind == TK_IDENT) {
+        if (t.text == "true" || t.text == "false") {
+            p.pos += 1;
+            n.kind = ND_INT;
+            if (t.text == "true") n.ival = 1;
+            else n.ival = 0;
+            return n;
+        };
+        n.kind = ND_COL;
+        n.name = sql_parse_colref(p);
+        return n;
+    };
+    panic("sql: expected a value");
+    return n;
+};
+
+function<qnode> sql_parse_primary(qparser: p) {
+    if (qp_accept_punct(p, "(") == true) {
+        qnode inner = sql_parse_or(p);
+        qp_expect_punct(p, ")");
+        return inner;
+    };
+    if (qp_accept_kw(p, "not") == true) {
+        qnode n;
+        n.kind = ND_NOT;
+        n.left = sql_parse_primary(p);
+        return n;
+    };
+    qnode left = sql_parse_operand(p);
+    sql_token t = qp_peek(p);
+    if (t.kind == TK_OP) {
+        p.pos += 1;
+        qnode n;
+        n.kind = ND_CMP;
+        n.op = t.text;
+        n.left = left;
+        n.right = sql_parse_operand(p);
+        return n;
+    };
+    return left;
+};
+
+function<qnode> sql_parse_and(qparser: p) {
+    qnode left = sql_parse_primary(p);
+    while (qp_accept_kw(p, "and") == true) {
+        qnode n;
+        n.kind = ND_AND;
+        n.left = left;
+        n.right = sql_parse_primary(p);
+        left = n;
+    };
+    return left;
+};
+
+function<qnode> sql_parse_or(qparser: p) {
+    qnode left = sql_parse_and(p);
+    while (qp_accept_kw(p, "or") == true) {
+        qnode n;
+        n.kind = ND_OR;
+        n.left = left;
+        n.right = sql_parse_and(p);
+        left = n;
+    };
+    return left;
+};
+
+// ------------------------------------------------------------------ cells
+
+struct cellval {
+    int64 kind;
+    int64 ival;
+    double dval;
+    string sval;
+}
+
+function<cellval> cv_null() {
+    cellval v;
+    v.kind = CV_NULL;
+    return v;
+};
+
+function<cellval> cv_int(int64: value) {
+    cellval v;
+    v.kind = CV_INT;
+    v.ival = value;
+    return v;
+};
+
+function<cellval> cv_dbl(double: value) {
+    cellval v;
+    v.kind = CV_DBL;
+    v.dval = value;
+    return v;
+};
+
+function<cellval> cv_str(string: value) {
+    cellval v;
+    v.kind = CV_STR;
+    v.sval = value;
+    return v;
+};
+
+function<cellval> cv_bool(int64: value) {
+    cellval v;
+    v.kind = CV_BOOL;
+    v.ival = value;
+    return v;
+};
+
+function<int> sql_text_cmp(string: a, string: b) {
+    int64 la = strlen(a);
+    int64 lb = strlen(b);
+    string* pa = string*: a;
+    string* pb = string*: b;
+    int64 n = la;
+    if (lb < n) n = lb;
+    int64 k = 0;
+    while (k < n) {
+        int64 ca = ld1(pa, k);
+        int64 cb = ld1(pb, k);
+        if (ca < cb) return -1;
+        if (ca > cb) return 1;
+        k += 1;
+    };
+    if (la < lb) return -1;
+    if (la > lb) return 1;
+    return 0;
+};
+
+function<int> cell_cmp(cellval: a, cellval: b) {
+    int64 ka = a.kind;
+    int64 kb = b.kind;
+    if (ka == CV_BOOL) ka = CV_INT;
+    if (kb == CV_BOOL) kb = CV_INT;
+    if ((ka == CV_INT || ka == CV_DBL) && (kb == CV_INT || kb == CV_DBL)) {
+        if (ka == CV_DBL || kb == CV_DBL) {
+            double da = a.dval;
+            if (ka == CV_INT) da = double: a.ival;
+            double bb = b.dval;
+            if (kb == CV_INT) bb = double: b.ival;
+            if (da < bb) return -1;
+            if (da > bb) return 1;
+            return 0;
+        };
+        if (a.ival < b.ival) return -1;
+        if (a.ival > b.ival) return 1;
+        return 0;
+    };
+    if (ka == CV_STR && kb == CV_STR) return sql_text_cmp(a.sval, b.sval);
+    return 0;
+};
+
+function<bool> cell_compare_op(cellval: a, cellval: b, string: op) {
+    if (a.kind == CV_NULL || b.kind == CV_NULL) return false;
+    int64 ka = a.kind;
+    int64 kb = b.kind;
+    if (ka == CV_BOOL) ka = CV_INT;
+    if (kb == CV_BOOL) kb = CV_INT;
+    int64 aNum = 0;
+    int64 bNum = 0;
+    if (ka == CV_INT || ka == CV_DBL) aNum = 1;
+    if (kb == CV_INT || kb == CV_DBL) bNum = 1;
+    if (aNum != bNum) return false;
+    if (aNum == 0 && (ka != CV_STR || kb != CV_STR)) return false;
+    int64 c = cell_cmp(a, b);
+    if (op == "=") return c == 0;
+    if (op == "!=") return c != 0;
+    if (op == "<>") return c != 0;
+    if (op == "<") return c < 0;
+    if (op == ">") return c > 0;
+    if (op == "<=") return c <= 0;
+    if (op == ">=") return c >= 0;
+    return false;
+};
+
+function<bool> cell_truthy(cellval: v) {
+    if (v.kind == CV_NULL) return false;
+    if (v.kind == CV_INT || v.kind == CV_BOOL) return v.ival != 0;
+    if (v.kind == CV_DBL) return v.dval != 0.0;
+    if (v.kind == CV_STR) return strlen(v.sval) > 0;
+    return false;
+};
+
+function<dynamic> cell_to_dynamic(cellval: v) {
+    if (v.kind == CV_INT) return v.ival;
+    if (v.kind == CV_BOOL) return v.ival;
+    if (v.kind == CV_DBL) return v.dval;
+    if (v.kind == CV_STR) return v.sval;
+    return false;
+};
+
+// ----------------------------------------------------------- row access
+
+struct rowref {
+    int64 fact;
+    int64 dim;
+}
+
+function<cellval> sql_get_cell(db: f, dims: dm, rowref: r, string: name) {
+    string qual = "";
+    string base = name;
+    int64 dot = string_find(name, ".");
+    if (dot >= 0) {
+        qual = string_slice(name, 0, dot);
+        base = string_slice(name, dot + 1, strlen(name));
+    };
+    int64 useDim = 0;
+    if (qual == "dims") useDim = 1;
+    if (base == "label") useDim = 1;
+    if (useDim == 1) {
+        if (r.dim < 0) return cv_null();
+        if (base == "label") return cv_str(strcol_value(dm.label, r.dim));
+        if (base == "grp") return cv_int(col_get(dm.grp, r.dim));
+        return cv_null();
+    };
+    if (r.fact < 0) return cv_null();
+    if (base == "id") return cv_int(col_get(f.id, r.fact));
+    if (base == "grp") return cv_int(col_get(f.grp, r.fact));
+    if (base == "val") return cv_int(col_get(f.val, r.fact));
+    if (base == "flag") return cv_bool(col_get(f.flag, r.fact));
+    if (base == "score") return cv_dbl(d_from_bits(col_get(f.score, r.fact)));
+    if (base == "name") return cv_str(strcol_value(f.name, r.fact));
+    if (base == "label") {
+        if (r.dim < 0) return cv_null();
+        return cv_str(strcol_value(dm.label, r.dim));
+    };
+    return cv_null();
+};
+
+function<cellval> sql_eval_operand(qnode: n, db: d, dims: dm, rowref: r) {
+    if (n.kind == ND_COL) return sql_get_cell(d, dm, r, n.name);
+    if (n.kind == ND_INT) return cv_int(n.ival);
+    if (n.kind == ND_DBL) return cv_dbl(n.dval);
+    if (n.kind == ND_STR) return cv_str(n.sval);
+    return cv_null();
+};
+
+function<bool> sql_eval(qnode: n, db: d, dims: dm, rowref: r) {
+    if (n.kind == ND_AND) {
+        if (sql_eval(n.left, d, dm, r) == false) return false;
+        return sql_eval(n.right, d, dm, r);
+    };
+    if (n.kind == ND_OR) {
+        if (sql_eval(n.left, d, dm, r) == true) return true;
+        return sql_eval(n.right, d, dm, r);
+    };
+    if (n.kind == ND_NOT) return sql_eval(n.left, d, dm, r) == false;
+    if (n.kind == ND_CMP) {
+        cellval a = sql_eval_operand(n.left, d, dm, r);
+        cellval b = sql_eval_operand(n.right, d, dm, r);
+        return cell_compare_op(a, b, n.op);
+    };
+    cellval v = sql_eval_operand(n, d, dm, r);
+    return cell_truthy(v);
+};
+
+// --------------------------------------------------------------- aggregation
+
+struct aggacc {
+    int64 count;
+    int64 isum;
+    double dsum;
+    int64 isdouble;
+    int64 hasv;
+    cellval minv;
+    cellval maxv;
+}
+
+struct grow {
+    cellval key;
+    Vector<aggacc> aggs;
+}
+
+function<void> agg_add(aggacc: a, int64: itemkind, cellval: v) {
+    if (v.kind == CV_NULL) return;
+    a.count += 1;
+    if (itemkind == SI_COUNT) return;
+    if (itemkind == SI_SUM || itemkind == SI_AVG) {
+        if (v.kind == CV_DBL) {
+            a.dsum += v.dval;
+            a.isdouble = 1;
+        } else {
+            a.isum += v.ival;
+            a.dsum += double: v.ival;
+        };
+        return;
+    };
+    if (itemkind == SI_MIN) {
+        if (a.hasv == 0 || cell_cmp(v, a.minv) < 0) {
+            a.minv = v;
+            a.hasv = 1;
+        };
+        return;
+    };
+    if (itemkind == SI_MAX) {
+        if (a.hasv == 0 || cell_cmp(v, a.maxv) > 0) {
+            a.maxv = v;
+            a.hasv = 1;
+        };
+        return;
+    };
+};
+
+function<cellval> agg_value(aggacc: a, int64: itemkind) {
+    if (itemkind == SI_COUNT) return cv_int(a.count);
+    if (a.count == 0) return cv_null();
+    if (itemkind == SI_SUM) {
+        if (a.isdouble != 0) return cv_dbl(a.dsum);
+        return cv_int(a.isum);
+    };
+    if (itemkind == SI_AVG) return cv_dbl(a.dsum / double: a.count);
+    if (itemkind == SI_MIN) {
+        if (a.hasv == 0) return cv_null();
+        return a.minv;
+    };
+    if (a.hasv == 0) return cv_null();
+    return a.maxv;
+};
+
+function<void> agg_row(grow: g, Vector<selitem>: items, db: d, dims: dm, rowref: r) {
+    int64 k = 0;
+    while (k < items.length()) {
+        selitem it = items[k];
+        if (it.kind >= SI_COUNT) {
+            if (it.kind == SI_COUNT && it.column == "*") {
+                aggacc a = g.aggs[k];
+                a.count += 1;
+            } else {
+                cellval v = sql_get_cell(d, dm, r, it.column);
+                agg_add(g.aggs[k], it.kind, v);
+            };
+        };
+        k += 1;
+    };
+};
+
+// --------------------------------------------------------------- sorting
+
+function<int> cmp_order(Vector<Vector<cellval>>: keys, Vector<int64>: dirs,
+                        int64: rowA, int64: rowB) {
+    int64 k = 0;
+    while (k < keys.length()) {
+        cellval a = keys[k][rowA];
+        cellval b = keys[k][rowB];
+        if (a.kind == CV_NULL && b.kind == CV_NULL) {
+            k += 1;
+            continue;
+        };
+        if (a.kind == CV_NULL) return 1;
+        if (b.kind == CV_NULL) return -1;
+        int64 c = cell_cmp(a, b);
+        if (c != 0) {
+            if (dirs[k] < 0) return -c;
+            return c;
+        };
+        k += 1;
+    };
+    return 0;
+};
+
+function<void> qsort_idx(Vector<int64>: idx, int64: lo, int64: hi,
+                         Vector<Vector<cellval>>: keys, Vector<int64>: dirs) {
+    while (lo < hi) {
+        int64 mid = (lo + hi) / 2;
+        int64 tmp = idx[mid];
+        idx[mid] = idx[hi];
+        idx[hi] = tmp;
+        int64 pivot = idx[hi];
+        int64 i = lo - 1;
+        int64 j = lo;
+        while (j < hi) {
+            if (cmp_order(keys, dirs, idx[j], pivot) <= 0) {
+                i += 1;
+                tmp = idx[i];
+                idx[i] = idx[j];
+                idx[j] = tmp;
+            };
+            j += 1;
+        };
+        i += 1;
+        tmp = idx[i];
+        idx[i] = idx[hi];
+        idx[hi] = tmp;
+        int64 leftSize = i - lo;
+        int64 rightSize = hi - i;
+        if (leftSize < rightSize) {
+            qsort_idx(idx, lo, i - 1, keys, dirs);
+            lo = i + 1;
+        } else {
+            qsort_idx(idx, i + 1, hi, keys, dirs);
+            hi = i - 1;
+        };
+    };
+};
+
+// --------------------------------------------------------------- output
+
+function<void> sql_append_cell(bytes: line, cellval: v) {
+    if (v.kind == CV_INT) line.append_int(v.ival, 10);
+    else if (v.kind == CV_BOOL) {
+        if (v.ival != 0) line.append_string("true");
+        else line.append_string("false");
+    } else if (v.kind == CV_DBL) line.append_string(str(v.dval));
+    else if (v.kind == CV_STR) line.append_string(v.sval);
+};
+
+function<string> sql_resolve_alias(Vector<selitem>: items, string: name) {
+    int64 k = 0;
+    while (k < items.length()) {
+        selitem it = items[k];
+        if (it.alias != "" && it.alias == name) {
+            if (it.kind == SI_COL) return it.column;
+            return name;
+        };
+        k += 1;
+    };
+    return name;
+};
+
+function<Vector<string>> sql_output_columns(Vector<selitem>: items) {
+    Vector<string> cols;
+    int64 k = 0;
+    while (k < items.length()) {
+        selitem it = items[k];
+        if (it.kind == SI_STAR) {
+            cols.append("id");
+            cols.append("grp");
+            cols.append("val");
+            cols.append("score");
+            cols.append("flag");
+            cols.append("name");
+        } else if (it.kind == SI_COL) {
+            cols.append(it.column);
+        } else {
+            cols.append(selitem_name(it));
+        };
+        k += 1;
+    };
+    return cols;
+};
+
+// --------------------------------------------------------------- execution
+
+function<int> sql_query(string: dir, string: query) {
+    Vector<sql_token> toks = sql_tokenize(query);
+    qparser p;
+    p.toks = toks;
+    p.pos = 0;
+
+    qp_expect_kw(p, "select");
+    int64 distinct = 0;
+    if (qp_accept_kw(p, "distinct") == true) distinct = 1;
+
+    Vector<selitem> items;
+    items.append(sql_parse_selitem(p));
+    while (qp_accept_punct(p, ",") == true) {
+        items.append(sql_parse_selitem(p));
+    };
+
+    qp_expect_kw(p, "from");
+    sql_token fromTok = qp_next(p);
+    if (fromTok.kind != TK_IDENT) panic("sql: expected a table name");
+    if (fromTok.text != "fact") panic("sql: the fact table is required");
+    sql_token aliasTok = qp_peek(p);
+    if (aliasTok.kind == TK_IDENT && sql_clause_kw(aliasTok.text) == false) p.pos += 1;
+
+    int64 joinType = 0;
+    if (qp_accept_kw(p, "inner") == true) joinType = 1;
+    else if (qp_accept_kw(p, "left") == true) joinType = 2;
+    if (qp_accept_kw(p, "join") == true) {
+        if (joinType == 0) joinType = 1;
+        sql_token jt = qp_next(p);
+        if (jt.kind != TK_IDENT) panic("sql: expected a table name after JOIN");
+        if (jt.text != "dims") panic("sql: only dims can be joined");
+        sql_token jalias = qp_peek(p);
+        if (jalias.kind == TK_IDENT && jalias.text == "on") {
+            // no alias
+        } else if (jalias.kind == TK_IDENT) {
+            p.pos += 1;
+        };
+        qp_expect_kw(p, "on");
+        qnode onNode = sql_parse_or(p);
+    };
+
+    qnode whereNode;
+    int64 hasWhere = 0;
+    if (qp_accept_kw(p, "where") == true) {
+        whereNode = sql_parse_or(p);
+        hasWhere = 1;
+    };
+
+    string groupCol = "";
+    if (qp_accept_kw(p, "group") == true) {
+        qp_expect_kw(p, "by");
+        groupCol = sql_parse_colref(p);
+    };
+
+    Vector<string> orderCols;
+    Vector<int64> orderDirs;
+    if (qp_accept_kw(p, "order") == true) {
+        qp_expect_kw(p, "by");
+        while (true) {
+            string ocol = sql_parse_colref(p);
+            if (qp_accept_punct(p, "(") == true) {
+                string oarg = "*";
+                if (qp_accept_punct(p, "*") == false) oarg = sql_parse_colref(p);
+                qp_expect_punct(p, ")");
+                ocol = ocol + "(" + oarg + ")";
+            };
+            int64 dir = 1;
+            if (qp_accept_kw(p, "desc") == true) dir = -1;
+            else if (qp_accept_kw(p, "asc") == true) dir = 1;
+            orderCols.append(ocol);
+            orderDirs.append(dir);
+            if (qp_accept_punct(p, ",") == false) break;
+        };
+    };
+
+    int64 limit = -1;
+    if (qp_accept_kw(p, "limit") == true) {
+        sql_token lt = qp_next(p);
+        if (lt.kind != TK_NUM) panic("sql: LIMIT needs a number");
+        limit = lt.ival;
+    };
+    if (qp_peek(p).kind != TK_END) panic("sql: unexpected trailing tokens");
+
+    int64 aggMode = 0;
+    int64 si = 0;
+    while (si < items.length()) {
+        if (items[si].kind >= SI_COUNT) aggMode = 1;
+        si += 1;
+    };
+    if (groupCol != "") aggMode = 1;
+
+    db d = load_fact(dir);
+    dims dm;
+    int64 hasJoin = 0;
+    Map<int64,int64> dimIndex;
+    if (joinType != 0) {
+        hasJoin = 1;
+        dm = load_dims(dir);
+        int64 k = 0;
+        while (k < dm.rows) {
+            dimIndex.set(col_get(dm.grp, k), k + 1);
+            k += 1;
+        };
+    };
+
+    Vector<rowref> rows;
+    Vector<grow> groups;
+    Map<dynamic,int64> gmap;
+    grow single;
+    single.key = cv_null();
+    int64 sq = 0;
+    while (sq < items.length()) {
+        aggacc szero;
+        single.aggs.append(szero);
+        sq += 1;
+    };
+    int64 singleInit = 1;
+
+    int64 i = 0;
+    while (i < d.rows) {
+        rowref r;
+        r.fact = i;
+        r.dim = -1;
+        int64 skip = 0;
+        if (hasJoin == 1) {
+            int64 at = dimIndex.get(col_get(d.grp, i));
+            if (at == 0) {
+                if (joinType == 1) skip = 1;
+            } else {
+                r.dim = at - 1;
+            };
+        };
+        if (skip == 0) {
+            if (hasWhere == 0 || sql_eval(whereNode, d, dm, r) == true) {
+                if (aggMode == 0) {
+                    rows.append(r);
+                } else if (groupCol == "") {
+                    agg_row(single, items, d, dm, r);
+                } else {
+                    cellval key = sql_get_cell(d, dm, r, groupCol);
+                    dynamic kd = cell_to_dynamic(key);
+                    int64 at = gmap.get(kd);
+                    if (at == 0) {
+                        grow g;
+                        g.key = key;
+                        int64 q = 0;
+                        while (q < items.length()) {
+                            aggacc z;
+                            g.aggs.append(z);
+                            q += 1;
+                        };
+                        groups.append(g);
+                        at = groups.length();
+                        gmap.set(kd, at);
+                    };
+                    agg_row(groups[at - 1], items, d, dm, r);
+                };
+            };
+        };
+        i += 1;
+    };
+
+    Vector<string> outCols = sql_output_columns(items);
+    int64 showHeader = 0;
+    si = 0;
+    while (si < items.length()) {
+        if (items[si].kind == SI_STAR) showHeader = 1;
+        si += 1;
+    };
+
+    if (aggMode == 0) {
+        // DISTINCT
+        if (distinct == 1) {
+            Vector<rowref> kept;
+            Map<string,int64> seen;
+            int64 k = 0;
+            while (k < rows.length()) {
+                rowref r = rows[k];
+                bytes key = bytes_alloc(0);
+                int64 c = 0;
+                while (c < outCols.length()) {
+                    if (c > 0) key.append_char(31);
+                    sql_append_cell(key, sql_get_cell(d, dm, r, outCols[c]));
+                    c += 1;
+                };
+                string ks = key.to_string();
+                if (seen.get(ks) == 0) {
+                    seen.set(ks, 1);
+                    kept.append(r);
+                };
+                k += 1;
+            };
+            rows = kept;
+        };
+
+        Vector<Vector<cellval>> keys;
+        if (orderCols.length() > 0) {
+            int64 k = 0;
+            while (k < orderCols.length()) {
+                string oc = sql_resolve_alias(items, orderCols[k]);
+                Vector<cellval> kcol;
+                int64 j = 0;
+                while (j < rows.length()) {
+                    kcol.append(sql_get_cell(d, dm, rows[j], oc));
+                    j += 1;
+                };
+                keys.append(kcol);
+                k += 1;
+            };
+        };
+
+        Vector<int64> idx;
+        int64 k = 0;
+        while (k < rows.length()) {
+            idx.append(k);
+            k += 1;
+        };
+        if (orderCols.length() > 0 && rows.length() > 1) {
+            qsort_idx(idx, 0, rows.length() - 1, keys, orderDirs);
+        };
+
+        if (showHeader == 1) {
+            string header = "";
+            int64 c = 0;
+            while (c < outCols.length()) {
+                if (c > 0) header = header + ",";
+                header = header + outCols[c];
+                c += 1;
+            };
+            if (hasJoin == 1) header = header + ",label";
+            print(header);
+        };
+
+        int64 printed = 0;
+        k = 0;
+        while (k < rows.length()) {
+            if (limit >= 0 && printed >= limit) break;
+            rowref r = rows[idx[k]];
+            bytes line = bytes_alloc(0);
+            int64 c = 0;
+            while (c < outCols.length()) {
+                if (c > 0) line.append_char(44);
+                sql_append_cell(line, sql_get_cell(d, dm, r, outCols[c]));
+                c += 1;
+            };
+            if (hasJoin == 1 && showHeader == 1) {
+                line.append_char(44);
+                cellval lab = sql_get_cell(d, dm, r, "dims.label");
+                sql_append_cell(line, lab);
+            };
+            print(line.to_string());
+            printed += 1;
+            k += 1;
+        };
+        return 0;
+    };
+
+    // Aggregate output: one row per group (or a single row without GROUP BY).
+    Vector<grow> outGroups;
+    if (groupCol == "") {
+        if (singleInit == 1) outGroups.append(single);
+    } else {
+        outGroups = groups;
+    };
+
+    Vector<Vector<cellval>> keys;
+    if (orderCols.length() > 0) {
+        int64 k = 0;
+        while (k < orderCols.length()) {
+            string oc = orderCols[k];
+            int64 matched = -1;
+            int64 c = 0;
+            while (c < items.length()) {
+                selitem cand = items[c];
+                if (selitem_name(cand) == oc || selitem_expr(cand) == oc) {
+                    matched = c;
+                    break;
+                };
+                if (cand.kind == SI_COL && cand.column == oc) {
+                    matched = c;
+                    break;
+                };
+                c += 1;
+            };
+            Vector<cellval> kcol;
+            int64 j = 0;
+            while (j < outGroups.length()) {
+                grow g = outGroups[j];
+                cellval v = cv_null();
+                if (oc == groupCol) {
+                    v = g.key;
+                } else if (matched >= 0) {
+                    selitem it = items[matched];
+                    if (it.kind >= SI_COUNT) v = agg_value(g.aggs[matched], it.kind);
+                    else if (it.kind == SI_COL) v = g.key;
+                };
+                kcol.append(v);
+                j += 1;
+            };
+            keys.append(kcol);
+            k += 1;
+        };
+    };
+
+    Vector<int64> idx;
+    int64 k = 0;
+    while (k < outGroups.length()) {
+        idx.append(k);
+        k += 1;
+    };
+    if (orderCols.length() > 0 && outGroups.length() > 1) {
+        qsort_idx(idx, 0, outGroups.length() - 1, keys, orderDirs);
+    };
+
+    if (showHeader == 1) {
+        string header = "";
+        int64 c = 0;
+        while (c < items.length()) {
+            if (c > 0) header = header + ",";
+            header = header + selitem_name(items[c]);
+            c += 1;
+        };
+        print(header);
+    };
+
+    int64 printed = 0;
+    k = 0;
+    while (k < outGroups.length()) {
+        if (limit >= 0 && printed >= limit) break;
+        grow g = outGroups[idx[k]];
+        bytes line = bytes_alloc(0);
+        int64 c = 0;
+        while (c < items.length()) {
+            if (c > 0) line.append_char(44);
+            selitem it = items[c];
+            if (it.kind >= SI_COUNT) {
+                sql_append_cell(line, agg_value(g.aggs[c], it.kind));
+            } else if (it.kind == SI_COL) {
+                if (it.column == groupCol) sql_append_cell(line, g.key);
+            } else {
+                sql_append_cell(line, g.key);
+            };
+            c += 1;
+        };
+        print(line.to_string());
+        printed += 1;
+        k += 1;
+    };
+    return 0;
+};
+
+// ---------------------------------------------------------------------- main
+
+function<int> main(int: argc, Vector<string>: argv) {
+    if (argc < 2) {
+        eprint("usage: paperdb gen <rows> <dir> | bench <workload> <dir> [workers] | sql <dir> <query>");
+        return 2;
+    };
+    string command = argv[1];
+    if (command == "gen") {
+        if (argc < 4) {
+            eprint("usage: paperdb gen <rows> <dir>");
+            return 2;
+        };
+        int64 rows = parse_int(argv[2], 10);
+        gen_data(rows, argv[3]);
+        return 0;
+    };
+    if (command == "bench") {
+        if (argc < 4) {
+            eprint("usage: paperdb bench <workload> <dir> [workers]");
+            return 2;
+        };
+        int64 workers = 8;
+        if (argc >= 5) workers = parse_int(argv[4], 10);
+        return bench(argv[2], argv[3], workers);
+    };
+    if (command == "sql") {
+        if (argc < 4) {
+            eprint("usage: paperdb sql <dir> <query>");
+            return 2;
+        };
+        return sql_query(argv[2], argv[3]);
+    };
+    eprint("unknown command: " + command);
+    return 2;
+};

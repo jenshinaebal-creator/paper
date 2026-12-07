@@ -11,9 +11,20 @@
 | `print` | `dynamic -> dynamic` | Prints the value plus a newline; returns the value so calls chain. |
 | `eprint` | `dynamic -> dynamic` | Same, but writes to stderr (diagnostics stay off stdout). |
 | `input` | `void input(string* buffer)` | Reads one line from stdin, strips trailing CR/LF. **Buffer ≥4096 bytes** — `alloc(4096)`. Lines longer than 4095 bytes stay in stdin for the next read; EOF yields an empty string. |
+| `read_line` | `string read_line()` | Reads one unbounded stdin line into a fresh string, strips trailing CR/LF, returns `""` at EOF. No caller buffer. |
 | `getch` | `void getch(char* buffer)` | Reads one byte. Raw mode on a TTY (terminal restored after); EOF stores 0. |
 | `alloc` | `string alloc(int64 bytes)` | Zeroed heap allocation, 1..67108864 bytes; aborts on bad size/OOM. |
 | `strlen` | `int64 strlen(string text)` | Byte length. |
+| `str` | `string str(dynamic value)` | Printable text: bools, integers, `%g` doubles, strings, chars, wide strings as UTF-8; backs implicit `string + value`. |
+| `string_find` | `int64 string_find(string text, string needle)` | First byte index of `needle`, `-1` absent; empty needle → 0. |
+| `string_contains` | `bool string_contains(string text, string needle)` | Substring test; empty needle → true. |
+| `string_starts_with` / `string_ends_with` | `bool string_starts_with(string text, string prefix)` / `bool string_ends_with(string text, string suffix)` | Byte prefix/suffix tests; empty → true. |
+| `string_slice` | `string string_slice(string text, int64 start, int64 end)` | Byte range `[start, end)`, clamped; empty when `end <= start`; may split UTF-8. |
+| `string_trim` | `string string_trim(string text)` | Strips leading/trailing ASCII whitespace. |
+| `string_split` | `Vector<string> string_split(string text, string separator)` | Splits on every non-overlapping separator, keeping empty pieces; empty separator yields one whole-text piece. Requires `<IMPORT>Vector<IMPORT>`; a missing import is a compile error. |
+| `string_join` | `string string_join(Vector<string> parts, string separator)` | Joins elements with `separator`; empty vector yields `""`. Requires `<IMPORT>Vector<IMPORT>`. |
+| `string_replace` | `string string_replace(string text, string from, string to)` | Replaces every non-overlapping `from` with `to`; empty `from` yields a copy. |
+| `panic` | `void panic(string message)` | Prints `paper runtime error: <message>` plus the current source location, then exits 1. |
 | `parse_int` | `int64 parse_int(string text, int64 base)` | Optional sign, `_` separators, decimal, `0x` hex, `0b` binary. `base` is 0 (auto) or 2..36; prefixes must match an explicit base. Malformed input/overflow → `paper runtime error: parse_int: ...`, exit 1. |
 | `parse_float` | `double parse_float(string text)` | `strtod` digits/fraction/exponent; `_` ignored. Malformed/range error → `paper runtime error: parse_float: ...`, exit 1. |
 | `bytes_alloc` | `bytes bytes_alloc(int64 n)` | `n` zeroed bytes, 0..67108864. |
@@ -52,6 +63,7 @@ int64 count = log.read(buffer);
 | `read` | `int64 handle.read(dynamic* buffer)` | Reads up to 4095 bytes from the file start into the buffer (≥4096 bytes), NUL-terminates, returns the byte count. |
 | `size` | `int64 handle.size()` / `int64 file.size(file handle)` | Current file size in bytes. |
 | `read_at` | `bytes handle.read_at(int64 offset, int64 length)` | Seeks and returns exactly the bytes read (empty past EOF), preserving embedded NULs. Offset ≥ 0; length 0..67108864. |
+| `read_all` | `bytes handle.read_all()` / `bytes file.read_all(file handle)` | Whole file, binary-safe; empty file → empty bytes; >67108864 bytes aborts. |
 | `write_bytes` | `file handle.write_bytes(bytes data)` | Truncates and writes raw bytes, returns the handle. |
 | `append_bytes` | `file handle.append_bytes(bytes data)` | Appends raw bytes, returns the handle. |
 
@@ -62,8 +74,8 @@ int64 count = log.read(buffer);
 * Each op opens and closes the path, so text written by `append` is visible to
   `read` in the same program.
 * Formatting matches `print` (strings, numbers, chars, bools, wide strings).
-* Random access uses `fseek`/`fread`/`fwrite`; `read_at`/`write_bytes`/
-  `append_bytes` are binary-safe.
+* Random access uses `fseek`/`fread`/`fwrite`; `read_at`/`read_all`/
+  `write_bytes`/`append_bytes` are binary-safe.
 
 ## Sys
 
@@ -82,6 +94,11 @@ print(out.to_string());                    // combined stdout+stderr
 * `sys.run_capture` replaces `out` with combined stdout+stderr and returns the
   exit code.
 * `sys.env` returns the environment value or `""`.
+* `sys.sleep(ms)` sleeps for at least `ms` milliseconds; negative values abort.
+* `sys.exit(code)` exits immediately with `code & 0xFF` as the status.
+* `sys.time()` returns seconds since the Unix epoch. `sys.millis()` and
+  `sys.nanos()` return monotonic `CLOCK_MONOTONIC` values for profiling and
+  benchmark timing.
 * These are the primitives the driver uses for `as`, `g++`, `ld -r` and
   `PAPER_LIBDIR`/`PAPER_LIBPATH`.
 
@@ -151,10 +168,55 @@ print(values[1]);         // 10
 * `v[i]` reads/writes one element; the index must be an integer. Reads out of
   range abort; writes grow the vector and zero-fill the gap.
 * `v.append(x)` converts `x` to `T`; `v.length()` returns `int64`.
+* `v.pop()` discards the last element; popping an empty vector is a runtime
+  error (`paper runtime error: Vector: pop from an empty vector`). `v.clear()`
+  drops every element and keeps the same handle. Both return `void`.
+* `v.insert(index, value)` inserts before `index` (`0..length`) and shifts
+  right; `v.remove(index)` deletes one element and shifts left. Both return
+  `void`; invalid indices abort with `Vector: insert index out of range` /
+  `Vector: remove index out of range`. `v.reverse()` reverses in place.
 * Reference handle: assignment and argument passing share storage, so appends
   through a parameter are visible to the caller.
-* Bounds are checked by the runtime. No insert/remove/clear, no literals.
+* Bounds are checked by the runtime. No vector literals.
 * Growth is capped by the 64 MiB allocation limit and memory is never freed.
+
+## Maps
+
+```paper
+<IMPORT>Maps<IMPORT>
+
+Map<string,int> counts = {"Hello": 3, "String": 5};
+print(counts["Hello"]);          // 3
+counts["Extra"] = 7;
+counts["Extra"] += 1;            // compound assignment
+print(counts.find("String"));    // insertion-order index
+print(counts.has("nope"));       // false
+print(counts.get("Extra"));      // 8
+print(counts.length());          // 3
+
+Map<dynamic,float> mixed = {"hello": 5, 1: 2, 3.0: 4};
+```
+
+* `Map<K,V> m;` allocates an empty map; a literal needs a `Map<K,V>` target
+  type (initializer, assignment, `return`, struct field default, call/method
+  argument). `{}` is the empty literal; a duplicate key keeps the last value.
+* Keys: bool, char, integer types, `float`, `double`, `string`, `dynamic`.
+  String keys compare by content; dynamic keys compare by tag with string
+  payloads by content; float/double keys compare raw bits. Key size 1..16.
+* Values: any 1..16-byte type, including `dynamic`, `bytes`, vectors, pointers
+  and struct/class handles; a nested `Map` value stores the inner handle.
+* `m[key]` reads a value; a missing key reads the zero value of `V` (`0`,
+  `false`, `""`, zeroed bytes) and does not insert. `m[key] = value` writes.
+* Methods: `find(key)` → insertion-order entry index or `-1`; `get(key)` → value
+  (zero when absent); `has(key)` → `bool`; `set(key, value)` → void;
+  `length()` → `int64`.
+* Reference handle: assignment, arguments and returns share storage.
+* Runtime symbols: `paper_map_create`, `paper_map_set`, `paper_map_value`,
+  `paper_map_find`, `paper_map_has`, `paper_map_length`, `paper_map_key_at` in
+  `runtime/Maps.paper`; FNV-1a hashing, open-addressed index, insertion-ordered
+  entries, index doubling near 75% load.
+* `for (K key in map)` iterates keys in insertion order. No delete/clear.
+  Missing reads do not insert. Maps are never freed.
 
 ## Inline assembly
 
@@ -287,10 +349,13 @@ PAPER_LIBDIR=/tmp/paper-libs ./paper run app.paper
   an explicit override. `PAPER_LIBDIR` changes the store for output and search.
 * Library mode rejects `main` and allows zero exported functions. Top-level
   statements are still rejected.
-* Every non-builtin user function is exported; there is no private visibility,
-  namespacing, symbol versioning or cyclic dependency support.
-* Imported functions are registered with their real signatures and are
-  type-checked; name clashes with user/runtime/imported names are errors.
+* Public user functions and public namespace members are exported; `private`
+  members and private types are omitted. There is no per-symbol export; selective
+  imports filter namespace subtrees. No symbol versioning or cyclic dependencies.
+  Namespaced declarations export qualified names (`ns.fn`, `ns.Type`) and
+  mangled symbols.
+* Imported functions are registered under their exported names with real
+  signatures; name clashes with user/runtime/imported names are errors.
 * Dependencies resolve recursively and link transitively; only direct imports
   are visible in source.
 * `paper check file.paper --library` type-checks without requiring `main`;
@@ -325,10 +390,15 @@ fn add int64 int64,int64
 fn join string string,string
 fn sum int64 Vector<int64>
 fn node_total int64 Vector<Node>
+fn total int64 Map<string,int64>
+fn nslib.add_seed int64 int64
 struct Vec2 struct 16 x:int64:0,y:int64:8
 struct Counter class 8 value:int64:0:private
+struct nslib.pair struct 16 a:int64:0,b:int64:8
+struct Table struct 8 counts:Map<string,int64>:0
 method Counter add int64 int64
 method Counter get int64
+method nslib.pair total int64
 clib m
 ```
 
@@ -337,13 +407,22 @@ clib m
 * `const <name> <type> <value>` exports a compile-time constant (`paperlib 2`).
   Values are decimal for bool/char/integers, `0x`+16 hex digits for double, hex
   bytes for string (`-` = empty). Consumers inline them; no symbol exists.
-* `fn <name> <return-type> [<param-type>,...]` records every exported function.
+* `fn <name> <return-type> [<param-type>,...]` records every exported
+  function once; namespaced names are qualified (`fn nslib.add_seed ...`).
+  Method implementations are not emitted as global `fn` entries. Private
+  namespace functions are omitted.
+* `const` entries for private namespace constants are omitted.
 * `struct <Name> <struct|class> <size> <field>:<type>:<offset>[:private][,...]`
   records the final layout in declaration order (including field privacy).
-* `method <Struct> <name> <return-type> [<p1>,<p2>,...]` omits the hidden `this`.
+  Namespaced struct names are qualified (`struct nslib.pair ...`); private
+  namespace structs/classes are omitted.
+* `method <Struct> <name> <return-type> [<p1>,<p2>,...]` omits the hidden `this`;
+  the owner is qualified for a namespaced struct.
 * `clib <name>` records a `<C_LIB>` the consumer must add to its link line.
 * Type names use the language spellings (`int64`, `Vector<int64>`, `bytes`,
-  `Vector<Node>`, `string*`, `dynamic`, ...). Unknown keys, duplicate
+  `Vector<Node>`, `Map<string,int64>`, `ns.Name`, `string*`, `dynamic`, ...). A
+  `Map<K,V>` spelling contains a comma, so parameter lists and struct-field
+  lists are split only at angle-bracket depth 0. Unknown keys, duplicate
   struct/method/constant names, bad sizes and out-of-bounds offsets are hard
   errors. Version 1 is still read (without constants); objects must be rebuilt
   when the metadata version changes.
@@ -365,35 +444,36 @@ clib m
 
 | Function | Result |
 |---|---|
-| `math_abs(int64)` | absolute value |
-| `math_imin` / `math_imax(int64, int64)` | integer minimum / maximum |
-| `math_clamp(int64 v, int64 lo, int64 hi)` | clamp into `[lo, hi]` |
-| `math_sign(int64)` | `-1`, `0` or `1` |
-| `math_is_even(int64)` | `bool` |
-| `math_gcd` / `math_lcm(int64, int64)` | Euclidean gcd, least common multiple |
-| `math_ipow(int64 base, int64 exp)` | exponentiation by squaring; negative exponents return 1 |
-| `math_isqrt(int64)` | largest `r` with `r*r <= n`, exact integer arithmetic |
-| `math_log2(int64)` | floor of log2, `-1` for `n <= 0` |
-| `math_fabs` / `math_fmin` / `math_fmax(double)` | double variants |
-| `math_sqrt(double)` | Newton's method; returns 0 for `x <= 0` |
-| `math_trunc` / `math_floor` / `math_ceil` / `math_round(double)` | rounding, half away from zero |
-| `math_fmod(double x, double y)` | `x - trunc(x/y)*y` |
-| `math_lerp(double a, double b, double t)` | `a + (b - a) * t` |
-| `math_deg2rad` / `math_rad2deg(double)` | angle conversion |
-| `math_hypot(double a, double b)` | `sqrt(a*a + b*b)` without intermediate overflow |
+| `math.abs(int64)` | absolute value |
+| `math.imin` / `math.imax(int64, int64)` | integer minimum / maximum |
+| `math.clamp(int64 v, int64 lo, int64 hi)` | clamp into `[lo, hi]` |
+| `math.sign(int64)` | `-1`, `0` or `1` |
+| `math.is_even(int64)` | `bool` |
+| `math.gcd` / `math.lcm(int64, int64)` | Euclidean gcd, least common multiple |
+| `math.ipow(int64 base, int64 exp)` | exponentiation by squaring; negative exponents return 1 |
+| `math.isqrt(int64)` | largest `r` with `r*r <= n`, exact integer arithmetic |
+| `math.log2(int64)` | floor of log2, `-1` for `n <= 0` |
+| `math.fabs` / `math.fmin` / `math.fmax(double)` | double variants |
+| `math.sqrt(double)` | Newton's method; returns 0 for `x <= 0` |
+| `math.trunc` / `math.floor` / `math.ceil` / `math.round(double)` | rounding, half away from zero |
+| `math.fmod(double x, double y)` | `x - trunc(x/y)*y` |
+| `math.lerp(double a, double b, double t)` | `a + (b - a) * t` |
+| `math.deg2rad` / `math.rad2deg(double)` | angle conversion |
+| `math.hypot(double a, double b)` | `sqrt(a*a + b*b)` without intermediate overflow |
 
-Every function is exported, so the `math_` prefix keeps the library from
-colliding with consumer functions (collision is a hard `duplicate function`
-error). Two documented limits: `math_sqrt` returns 0 for negative input because
-Paper has no NaN and `0.0 / 0.0` traps; `math_fmod` is accurate only while
+Every function is exported under the `math` namespace (`namespace math`), so
+consumer functions cannot collide with it. Two documented limits:
+`math.sqrt` returns 0 for negative input because
+Paper has no NaN and `0.0 / 0.0` traps; `math.fmod` is accurate only while
 `x / y` fits in `int64` because `%` is integer-only. `sin`/`cos`/`pow` are
 omitted for the same reason.
 
 ### `StringMath` — byte-string class
 
 `StringMath/StringMath.paper` installs as `/lib/paper/StringMath.o`. The API is
-a class, so instantiate it; every method takes a `string*` and the result is a
-byte or a fresh string.
+class `strmath` inside `namespace StringMath`, so declare
+`StringMath.strmath m;`; every method takes a `string*` and the result is a byte
+or a fresh string.
 
 | Method | Result |
 |---|---|
@@ -406,7 +486,7 @@ byte or a fresh string.
 <IMPORT>StringMath<IMPORT>
 
 function<int> main() {
-    strmath m;
+    StringMath.strmath m;
     string text = "the quick brown fox";
     print(int: m.str_get_pos(text, 4));   // 113 ('q')
     print(m.substr(text, 10, 15));        // brown
@@ -424,15 +504,52 @@ function<int> main() {
   the object records no `clib`.
 * A null `string*` aborts in `strlen` with exit 1 and the diagnostic
   `paper runtime error: strlen: null string`.
-* The class has no fields; metadata records `struct strmath class 8`, so
-  `strmath m;` allocates a valid zeroed handle.
+* The class has no fields; metadata records `struct StringMath.strmath class 8`, so
+  `StringMath.strmath m;` allocates a valid zeroed handle.
+
+### `Threads` — pthread class library
+
+`Threads/Threads.paper` installs as `/lib/paper/Threads.o` (separate from the
+runtime) and links pthreads through embedded C. Import it and use
+`Threads.Thread`:
+
+```paper
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Threads<IMPORT>
+
+function<void> worker() {
+    print("worker");
+};
+
+function<int> main() {
+    Threads.Thread t;
+    int rc = t.start(worker);   // 0 success, -1 spawn, -2 running, -3 null
+    t.lock();                   // join; blocks until worker returns
+    print(t.isRunning());       // false
+    return 0;
+};
+```
+
+| Method | Result |
+|---|---|
+| `int start(void* entry)` | spawn pthread running a bare `function<void>()` name |
+| `int startArg(void* entry, void* arg)` | spawn pthread running `function<void>(void*)` with `arg` (zero-parameter entries ignore it) |
+| `void lock()` | join and reap the thread; no-op when not running |
+| `void stop()` | `pthread_cancel` + detach, no wait; cancellation is best-effort |
+| `bool isRunning()` | true while a non-zero handle is stored |
+
+* Metadata records `struct Threads.Thread class 8 handle:int64:0`, the four
+  qualified methods and `clib pthread`, so consumers link `-lpthread`.
+* No mutex/atomic/condition-variable or thread-local API. The allocator is safe
+  to call concurrently; shared Paper data is not synchronized. Calling `lock()`
+  from the thread itself deadlocks.
 
 ### `PaperWindow` — X11 window wrapper
 
 `PaperWindow/PaperWindow.paper` wraps Xlib and installs as
 `/lib/paper/PaperWindow.o`. It is the end-to-end proof of exported structs and
-methods: the consumer declares `PaperWindow` and `Mouse` using only the object's
-metadata. It links `<C_LIB>-l:libX11.so.6<C_LIB>` (recorded as `clib` metadata,
+methods: the consumer declares `PaperWindow.Window` and `PaperWindow.Mouse` using only
+the object's metadata. It links `<C_LIB>-l:libX11.so.6<C_LIB>` (recorded as `clib` metadata,
 so no `libX11.so` developer symlink is needed).
 
 ```paper
@@ -440,13 +557,13 @@ so no `libX11.so` developer symlink is needed).
 <IMPORT>PaperWindow<IMPORT>
 
 function<int> main() {
-    PaperWindow window;
+    PaperWindow.Window window;
     if (!window.init(800, 600, "PaperWindow")) {
         print("no display");
         return 1;
     }
 
-    Mouse mouse;
+    PaperWindow.Mouse mouse;
     while (window.Poll()) {
         window.GetMouseWithinWindow(mouse);
         print(mouse.x);
@@ -479,18 +596,19 @@ make runtime                       # rebuild runtime/paper_runtime.o
 ./paper run app.paper --runtime runtime/paper_runtime.o
 ```
 
-`MainLib.paper`, `StdFileIO.paper`, `Rnd_O.paper` and `Vector.paper` are pure
-Paper plus `inline__asm__` Linux x86-64 syscalls (`read`, `write`, `open`,
-`close`, `lseek`, `fstat`, `mmap`, `exit`, `execve`, `fork`, `pipe`, `wait4`,
-`ioctl`) with no `<C_IMPORT>`. They keep the exact `paper_print`,
-`paper_alloc`, `paper_strlen`, `paper_vec_*`, `paper_file_*`, `paper_bytes_*`,
-`paper_args_create`, `paper_rnd`, `paper_parse_*` and `paper_sys_*` symbols and
-fail-closed error text. They are compiled with `--runtime-symbols` (asm names
-`paper_<name>`) and merged with `ld -r` by `runtime/build.sh`. Byte/tag work
-uses inline assembly; inline-assembly shims preserve the two-word dynamic
-return. The merged runtime object is written next to the compiler and linked
-by default; `--runtime`/`PAPER_RUNTIME` select another object. `make test`
-builds the same runtime and runs a representative slice. Known gaps: the
+`MainLib.paper`, `StdFileIO.paper`, `Rnd_O.paper`, `Vector.paper` and
+`Maps.paper` are pure Paper plus `inline__asm__` Linux x86-64 syscalls (`read`,
+`write`, `open`, `close`, `lseek`, `fstat`, `mmap`, `exit`, `execve`, `fork`,
+`pipe`, `wait4`, `ioctl`) with no `<C_IMPORT>`. They keep the exact
+`paper_print`, `paper_alloc`, `paper_strlen`, `paper_vec_*`, `paper_map_*`,
+`paper_file_*`, `paper_bytes_*`, `paper_args_create`, `paper_rnd`,
+`paper_parse_*` and `paper_sys_*` symbols and fail-closed error text. They are
+compiled with `--runtime-symbols` (asm names `paper_<name>`) and merged with
+`ld -r` by `runtime/build.sh`. Byte/tag work uses inline assembly;
+inline-assembly shims preserve the two-word dynamic return. The merged runtime
+object is written next to the compiler and linked by default;
+`--runtime`/`PAPER_RUNTIME` select another object. `make test` builds the same
+runtime and runs a representative slice. Known gaps: the
 runtime does not free, `%g` uses six significant digits, and `parse_int`
 rejects `"-9223372036854775808"`. Embedded C output keeps program order because
 the generated bridge makes C `stdout`/`stderr` unbuffered.
@@ -498,9 +616,13 @@ the generated bridge makes C `stdout`/`stderr` unbuffered.
 ## install.sh
 
 `./install.sh` builds the compiler, installs it to `/bin/paper`, and compiles
-every `math/*.paper`, `libs/*.paper`, `PaperWindow/*.paper` and
-`StringMath/*.paper` into `/lib/paper`. It also builds the four runtime sources
+every `math/*.paper`, `libs/*.paper`, `PaperWindow/*.paper`,
+`StringMath/*.paper` and `Threads/*.paper` into `/lib/paper`. It also builds the
+four runtime sources
 with `--runtime-symbols` and installs the merged object as
-`/lib/paper/paper_runtime.o` (failure keeps only the C++ runtime).
+`/lib/paper/paper_runtime.o`. The runtime step is best-effort: a failed compile
+or `ld -r` prints the failure and leaves no runtime object installed while the
+compiler itself still installs.
+
 `PAPER_BINDIR` and `PAPER_LIBDIR` override the destinations; each step retries
 through `sudo` only when the direct write is refused.

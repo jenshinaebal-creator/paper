@@ -1,0 +1,9 @@
+<IMPORT>MainLib<IMPORT>
+
+function<void> main() {
+    print("[" + read_line() + "]");
+    print("[" + read_line() + "]");
+    print("[" + read_line() + "]");
+    print("[" + read_line() + "]");
+    print("[" + read_line() + "]");
+};

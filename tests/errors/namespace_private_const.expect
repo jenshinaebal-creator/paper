@@ -1,0 +1,1 @@
+constant 'a.SECRET' is private to namespace 'a'

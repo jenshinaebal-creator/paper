@@ -4,6 +4,7 @@
 // seeded from the TSC, which is uniform enough for the language's contract
 // (inclusive integer bounds, double in [min, max]).
 
+namespace Rnd_O {
 function<int64> rnd_rdtsc() {
     inline__asm__(rdtsc
                   shl rdx, 32
@@ -62,7 +63,8 @@ function<int64> rnd_strlen(string: text) {
 };
 
 function<double> rnd_bits_to_double(int64: bits) {
-    inline__asm__(movq xmm0, rdi
+    inline__asm__(mov rax, rdi
+                  movq xmm0, rdi
                   leave
                   ret);
 };
@@ -140,4 +142,5 @@ function<void> rnd(int64: tagMin, int64: payloadMin, int64: tagMax,
         rnd_write_buffer(buffer, string: (string*: text));
     }
     rnd_return(2, value);
+};
 };

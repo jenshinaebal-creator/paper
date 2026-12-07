@@ -1,0 +1,47 @@
+<IMPORT>MainLib<IMPORT>
+
+namespace a {
+    const int64 BASE = 10;
+
+    function<int> parent(int: value) {
+        return value + BASE;
+    };
+
+    struct point {
+        int x;
+        function<int> value() {
+            return x + BASE;
+        }
+    }
+
+    namespace b {
+        const int64 LOCAL = 2;
+
+        function<int> child(int: value) {
+            return parent(value) + int: LOCAL;
+        };
+
+        function<int> sibling(int: value) {
+            return child(value) + 1;
+        };
+
+        struct wrapper {
+            point p;
+            function<int> total() {
+                return p.value() + int: LOCAL;
+            }
+        }
+    }
+}
+
+function<void> main() {
+    print(a.b.child(1));
+    print(a.b.LOCAL);
+    a.b.wrapper w;
+    w.p.x = 3;
+    print(w.total());
+    print(a.b.sibling(1));
+    a.point p;
+    p.x = 4;
+    print(p.value());
+};

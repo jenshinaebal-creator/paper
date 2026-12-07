@@ -1,0 +1,604 @@
+// AVX2 kernels used by the PaperDB benchmark hot paths. These are ordinary
+// Paper functions with inline assembly, so they ship with the same binary and
+// the same calling convention as the rest of the engine.
+
+function<string*> db_ptr_add(string*: base, int64: byteOffset) {
+    inline__asm__(add rdi, rsi
+                  mov rax, rdi
+                  leave
+                  ret);
+};
+
+// count values where (value & 1023) == 0 and the flag byte is non-zero.
+// Arguments: rdi = int64 values, rsi = 1-byte flags, rdx = count.
+function<int64> db_filter_flag_mask1023(string*: values, string*: flags, int64: count) {
+    inline__asm__(mov rcx, rdx
+                  xor r8, r8
+                  vpxor ymm0, ymm0, ymm0
+                  vpxor ymm2, ymm2, ymm2
+                  vpcmpeqd ymm7, ymm7, ymm7
+                  vpbroadcastq ymm3, qword ptr [rip+.Ldb_fs_mask]
+                  .Ldb_fs_head:
+                  lea rax, [r8+16]
+                  cmp rax, rcx
+                  jg .Ldb_fs_tail
+                  vmovdqu ymm4, ymmword ptr [rdi+r8*8]
+                  vpand ymm5, ymm4, ymm3
+                  vpcmpeqq ymm5, ymm5, ymm2
+                  vmovd xmm6, dword ptr [rsi+r8]
+                  vpmovzxbq ymm6, xmm6
+                  vpcmpeqq ymm6, ymm6, ymm2
+                  vpxor ymm6, ymm6, ymm7
+                  vpand ymm5, ymm5, ymm6
+                  vpand ymm5, ymm5, ymm4
+                  vpaddq ymm0, ymm0, ymm5
+                  vmovdqu ymm4, ymmword ptr [rdi+r8*8+32]
+                  vpand ymm5, ymm4, ymm3
+                  vpcmpeqq ymm5, ymm5, ymm2
+                  vmovd xmm6, dword ptr [rsi+r8+4]
+                  vpmovzxbq ymm6, xmm6
+                  vpcmpeqq ymm6, ymm6, ymm2
+                  vpxor ymm6, ymm6, ymm7
+                  vpand ymm5, ymm5, ymm6
+                  vpand ymm5, ymm5, ymm4
+                  vpaddq ymm0, ymm0, ymm5
+                  vmovdqu ymm4, ymmword ptr [rdi+r8*8+64]
+                  vpand ymm5, ymm4, ymm3
+                  vpcmpeqq ymm5, ymm5, ymm2
+                  vmovd xmm6, dword ptr [rsi+r8+8]
+                  vpmovzxbq ymm6, xmm6
+                  vpcmpeqq ymm6, ymm6, ymm2
+                  vpxor ymm6, ymm6, ymm7
+                  vpand ymm5, ymm5, ymm6
+                  vpand ymm5, ymm5, ymm4
+                  vpaddq ymm0, ymm0, ymm5
+                  vmovdqu ymm4, ymmword ptr [rdi+r8*8+96]
+                  vpand ymm5, ymm4, ymm3
+                  vpcmpeqq ymm5, ymm5, ymm2
+                  vmovd xmm6, dword ptr [rsi+r8+12]
+                  vpmovzxbq ymm6, xmm6
+                  vpcmpeqq ymm6, ymm6, ymm2
+                  vpxor ymm6, ymm6, ymm7
+                  vpand ymm5, ymm5, ymm6
+                  vpand ymm5, ymm5, ymm4
+                  vpaddq ymm0, ymm0, ymm5
+                  add r8, 16
+                  jmp .Ldb_fs_head
+                  .Ldb_fs_tail:
+                  vextracti128 xmm1, ymm0, 1
+                  vpaddq xmm0, xmm0, xmm1
+                  vpshufd xmm1, xmm0, 78
+                  vpaddq xmm0, xmm0, xmm1
+                  vmovq rax, xmm0
+                  .Ldb_fs_scalar:
+                  cmp r8, rcx
+                  jge .Ldb_fs_done
+                  mov r9, qword ptr [rdi+r8*8]
+                  cmp byte ptr [rsi+r8], 0
+                  je .Ldb_fs_skip
+                  mov r10, r9
+                  and r10, 1023
+                  jne .Ldb_fs_skip
+                  add rax, r9
+                  .Ldb_fs_skip:
+                  add r8, 1
+                  jmp .Ldb_fs_scalar
+                  .Ldb_fs_done:
+                  vzeroupper
+                  leave
+                  ret
+                  .Ldb_fs_mask:
+                  .quad 1023);
+};
+
+// CPUID check for AVX2 + OS XSAVE. The scalar fallback in the engine keeps the
+// binary usable on older x86-64 machines.
+function<bool> db_has_avx2() {
+    inline__asm__(push rbx
+                  mov eax, 1
+                  cpuid
+                  test ecx, 134217728
+                  jz .Ldb_no_avx2
+                  test ecx, 268435456
+                  jz .Ldb_no_avx2
+                  mov eax, 7
+                  xor ecx, ecx
+                  cpuid
+                  test ebx, 32
+                  jz .Ldb_no_avx2
+                  mov eax, 1
+                  jmp .Ldb_avx2_done
+                  .Ldb_no_avx2:
+                  xor eax, eax
+                  .Ldb_avx2_done:
+                  pop rbx
+                  leave
+                  ret);
+};
+
+struct db_range {
+    int64 minv;
+    int64 maxv;
+}
+
+// min/max of an int64 array; `out` is a caller-provided db_range handle.
+function<void> db_minmax_i64(string*: values, int64: count, db_range: out) {
+    inline__asm__(mov rax, qword ptr [rdi]
+                  mov rcx, rax
+                  mov r8, 1
+                  .Ldb_mm_loop:
+                  cmp r8, rsi
+                  jge .Ldb_mm_done
+                  mov r9, qword ptr [rdi+r8*8]
+                  cmp r9, rax
+                  jge .Ldb_mm_skipmin
+                  mov rax, r9
+                  .Ldb_mm_skipmin:
+                  cmp r9, rcx
+                  jle .Ldb_mm_skipmax
+                  mov rcx, r9
+                  .Ldb_mm_skipmax:
+                  add r8, 1
+                  jmp .Ldb_mm_loop
+                  .Ldb_mm_done:
+                  mov qword ptr [rdx], rax
+                  mov qword ptr [rdx+8], rcx
+                  leave
+                  ret);
+};
+
+struct db_aggbuf {
+    string* counts;
+    string* sums;
+    string* mins;
+    string* maxs;
+}
+
+// Dense hash aggregation: keys must be in [0, bucketCount). `arrays` holds
+// bucketCount int64 slots for count/sum/min/max, pre-initialised.
+function<void> db_group_dense(string*: keys, string*: values, int64: count,
+                              db_aggbuf: arrays) {
+    inline__asm__(push rbx
+                  mov r8, qword ptr [rcx]
+                  mov r9, qword ptr [rcx+8]
+                  mov r10, qword ptr [rcx+16]
+                  mov r11, qword ptr [rcx+24]
+                  xor rbx, rbx
+                  .Ldb_g_loop:
+                  cmp rbx, rdx
+                  jge .Ldb_g_done
+                  mov rax, qword ptr [rdi+rbx*8]
+                  mov rcx, qword ptr [rsi+rbx*8]
+                  add qword ptr [r8+rax*8], 1
+                  add qword ptr [r9+rax*8], rcx
+                  cmp rcx, qword ptr [r10+rax*8]
+                  jge .Ldb_g_nomin
+                  mov qword ptr [r10+rax*8], rcx
+                  .Ldb_g_nomin:
+                  cmp rcx, qword ptr [r11+rax*8]
+                  jle .Ldb_g_nomax
+                  mov qword ptr [r11+rax*8], rcx
+                  .Ldb_g_nomax:
+                  add rbx, 1
+                  jmp .Ldb_g_loop
+                  .Ldb_g_done:
+                  pop rbx
+                  leave
+                  ret);
+};
+
+// Sum values whose flag byte is non-zero and whose key is in [lo, hi].
+// Arguments: values, flags, keys, count, lo, hi.
+function<int64> db_join_sum(string*: values, string*: flags, string*: keys,
+                            int64: count, int64: lo, int64: hi) {
+    inline__asm__(mov r10, r8
+                  sub r10, 1
+                  mov r11, r9
+                  add r11, 1
+                  vmovq xmm6, r10
+                  vpbroadcastq ymm6, xmm6
+                  vmovq xmm7, r11
+                  vpbroadcastq ymm7, xmm7
+                  vpxor ymm0, ymm0, ymm0
+                  vpxor ymm2, ymm2, ymm2
+                  vpcmpeqd ymm1, ymm1, ymm1
+                  xor r8, r8
+                  .Ldb_j_head:
+                  lea rax, [r8+4]
+                  cmp rax, rcx
+                  jg .Ldb_j_tail
+                  vmovdqu ymm4, ymmword ptr [rdi+r8*8]
+                  vmovdqu ymm8, ymmword ptr [rdx+r8*8]
+                  vpcmpgtq ymm5, ymm8, ymm6
+                  vpcmpgtq ymm9, ymm7, ymm8
+                  vpand ymm5, ymm5, ymm9
+                  vmovd xmm9, dword ptr [rsi+r8]
+                  vpmovzxbq ymm9, xmm9
+                  vpcmpeqq ymm9, ymm9, ymm2
+                  vpxor ymm9, ymm9, ymm1
+                  vpand ymm5, ymm5, ymm9
+                  vpand ymm5, ymm5, ymm4
+                  vpaddq ymm0, ymm0, ymm5
+                  add r8, 4
+                  jmp .Ldb_j_head
+                  .Ldb_j_tail:
+                  vextracti128 xmm1, ymm0, 1
+                  vpaddq xmm0, xmm0, xmm1
+                  vpshufd xmm1, xmm0, 78
+                  vpaddq xmm0, xmm0, xmm1
+                  vmovq rax, xmm0
+                  .Ldb_j_scalar:
+                  cmp r8, rcx
+                  jge .Ldb_j_done
+                  cmp byte ptr [rsi+r8], 0
+                  je .Ldb_j_skip
+                  mov r9, qword ptr [rdx+r8*8]
+                  cmp r9, r10
+                  jle .Ldb_j_skip
+                  cmp r9, r11
+                  jge .Ldb_j_skip
+                  add rax, qword ptr [rdi+r8*8]
+                  .Ldb_j_skip:
+                  add r8, 1
+                  jmp .Ldb_j_scalar
+                  .Ldb_j_done:
+                  vzeroupper
+                  leave
+                  ret);
+};
+
+function<string*> db_vec_i64(Vector<int64>: handle) {
+    inline__asm__(xor esi, esi
+                  call paper_vec_at
+                  leave
+                  ret);
+};
+
+// count rows whose first six bytes are "user_1" and sum their lengths.
+// Arguments: text, offsets, lengths, count, out (db_range: count, sumlen).
+function<void> db_string_prefix_user1(string*: text, string*: offsets,
+                                      string*: lengths, int64: count,
+                                      db_range: out) {
+    inline__asm__(push rbx
+                  xor r9, r9
+                  xor r10, r10
+                  xor r11, r11
+                  .Ldb_sp_loop:
+                  cmp r9, rcx
+                  jge .Ldb_sp_done
+                  mov rax, qword ptr [rdx+r9*8]
+                  cmp rax, 6
+                  jl .Ldb_sp_skip
+                  mov rbx, qword ptr [rsi+r9*8]
+                  cmp dword ptr [rdi+rbx], 1919251317
+                  jne .Ldb_sp_skip
+                  cmp word ptr [rdi+rbx+4], 12639
+                  jne .Ldb_sp_skip
+                  add r10, 1
+                  add r11, rax
+                  .Ldb_sp_skip:
+                  add r9, 1
+                  jmp .Ldb_sp_loop
+                  .Ldb_sp_done:
+                  mov qword ptr [r8], r10
+                  mov qword ptr [r8+8], r11
+                  pop rbx
+                  leave
+                  ret);
+};
+
+// Top-1000 selection: a min-heap of the best rows (larger val wins, smaller id
+// breaks a tie). Args: vals, ids, count, heapVals, heapIds, currentSize.
+// Returns the new heap size. The heap arrays are caller-owned and pre-sized.
+function<int64> db_topk(string*: values, string*: ids, int64: count,
+                        string*: heapVals, string*: heapIds, int64: size) {
+    inline__asm__(push rbx
+                  push r12
+                  push r13
+                  push r14
+                  push r15
+                  xor r10, r10
+                  xor r14, r14
+                  xor r15, r15
+                  .Ldb_tk_row:
+                  cmp r10, rdx
+                  jge .Ldb_tk_done
+                  mov r11, qword ptr [rdi+r10*8]
+                  cmp r9, 1000
+                  jl .Ldb_tk_insert
+                  cmp r11, r14
+                  jl .Ldb_tk_next
+                  jg .Ldb_tk_replace_id
+                  mov rbx, qword ptr [rsi+r10*8]
+                  cmp rbx, r15
+                  jle .Ldb_tk_next
+                  jmp .Ldb_tk_replace
+                  .Ldb_tk_replace_id:
+                  mov rbx, qword ptr [rsi+r10*8]
+                  .Ldb_tk_replace:
+                  mov qword ptr [rcx], r11
+                  mov qword ptr [r8], rbx
+                  mov r14, r11
+                  mov r15, rbx
+                  xor r11, r11
+                  .Ldb_tk_sift_down:
+                  lea r13, [r11*2+1]
+                  cmp r13, r9
+                  jge .Ldb_tk_after_sift
+                  mov r12, r11
+                  mov rax, qword ptr [rcx+r13*8]
+                  cmp rax, qword ptr [rcx+r12*8]
+                  jl .Ldb_tk_take_left
+                  jg .Ldb_tk_check_right
+                  mov rax, qword ptr [r8+r13*8]
+                  cmp rax, qword ptr [r8+r12*8]
+                  jle .Ldb_tk_check_right
+                  .Ldb_tk_take_left:
+                  mov r12, r13
+                  .Ldb_tk_check_right:
+                  add r13, 1
+                  cmp r13, r9
+                  jge .Ldb_tk_maybe_swap
+                  mov rax, qword ptr [rcx+r13*8]
+                  cmp rax, qword ptr [rcx+r12*8]
+                  jl .Ldb_tk_take_right
+                  jg .Ldb_tk_maybe_swap
+                  mov rax, qword ptr [r8+r13*8]
+                  cmp rax, qword ptr [r8+r12*8]
+                  jle .Ldb_tk_maybe_swap
+                  .Ldb_tk_take_right:
+                  mov r12, r13
+                  .Ldb_tk_maybe_swap:
+                  cmp r12, r11
+                  je .Ldb_tk_after_sift
+                  mov rax, qword ptr [rcx+r11*8]
+                  mov rbx, qword ptr [r8+r11*8]
+                  mov r13, qword ptr [rcx+r12*8]
+                  mov qword ptr [rcx+r11*8], r13
+                  mov r13, qword ptr [r8+r12*8]
+                  mov qword ptr [r8+r11*8], r13
+                  mov qword ptr [rcx+r12*8], rax
+                  mov qword ptr [r8+r12*8], rbx
+                  mov r11, r12
+                  jmp .Ldb_tk_sift_down
+                  .Ldb_tk_after_sift:
+                  mov r14, qword ptr [rcx]
+                  mov r15, qword ptr [r8]
+                  jmp .Ldb_tk_next
+                  .Ldb_tk_insert:
+                  mov rbx, qword ptr [rsi+r10*8]
+                  mov qword ptr [rcx+r9*8], r11
+                  mov qword ptr [r8+r9*8], rbx
+                  add r9, 1
+                  lea r11, [r9-1]
+                  .Ldb_tk_sift_up:
+                  test r11, r11
+                  jz .Ldb_tk_after_insert
+                  mov r12, r11
+                  sub r12, 1
+                  shr r12, 1
+                  mov rax, qword ptr [rcx+r11*8]
+                  cmp rax, qword ptr [rcx+r12*8]
+                  jl .Ldb_tk_swap_up
+                  jg .Ldb_tk_after_insert
+                  mov rax, qword ptr [r8+r11*8]
+                  cmp rax, qword ptr [r8+r12*8]
+                  jle .Ldb_tk_after_insert
+                  .Ldb_tk_swap_up:
+                  mov rax, qword ptr [rcx+r11*8]
+                  mov rbx, qword ptr [r8+r11*8]
+                  mov r13, qword ptr [rcx+r12*8]
+                  mov qword ptr [rcx+r11*8], r13
+                  mov r13, qword ptr [r8+r12*8]
+                  mov qword ptr [r8+r11*8], r13
+                  mov qword ptr [rcx+r12*8], rax
+                  mov qword ptr [r8+r12*8], rbx
+                  mov r11, r12
+                  jmp .Ldb_tk_sift_up
+                  .Ldb_tk_after_insert:
+                  mov r14, qword ptr [rcx]
+                  mov r15, qword ptr [r8]
+                  .Ldb_tk_next:
+                  add r10, 1
+                  jmp .Ldb_tk_row
+                  .Ldb_tk_done:
+                  mov rax, r9
+                  pop r15
+                  pop r14
+                  pop r13
+                  pop r12
+                  pop rbx
+                  leave
+                  ret);
+};
+
+// Prefix-column filter for the "user_1" string benchmark. Reads a materialized
+// first-8-bytes column plus lengths; AVX2 four rows at a time.
+function<void> db_string_prefix_cols(string*: prefixes, string*: lengths,
+                                     int64: count, db_range: out) {
+    inline__asm__(mov r9, rcx
+                  mov rcx, rdx
+                  vpbroadcastq ymm2, qword ptr [rip+.Ldb_pc_prefix]
+                  vpbroadcastq ymm3, qword ptr [rip+.Ldb_pc_mask]
+                  vpbroadcastq ymm4, qword ptr [rip+.Ldb_pc_five]
+                  vpxor ymm0, ymm0, ymm0
+                  vpxor ymm1, ymm1, ymm1
+                  xor r8, r8
+                  .Ldb_pc_head:
+                  lea rax, [r8+4]
+                  cmp rax, rcx
+                  jg .Ldb_pc_tail
+                  vmovdqu ymm5, ymmword ptr [rdi+r8*8]
+                  vpand ymm5, ymm5, ymm3
+                  vpcmpeqq ymm5, ymm5, ymm2
+                  vmovdqu ymm6, ymmword ptr [rsi+r8*8]
+                  vpcmpgtq ymm7, ymm6, ymm4
+                  vpand ymm5, ymm5, ymm7
+                  vpsubq ymm0, ymm0, ymm5
+                  vpand ymm6, ymm6, ymm5
+                  vpaddq ymm1, ymm1, ymm6
+                  add r8, 4
+                  jmp .Ldb_pc_head
+                  .Ldb_pc_tail:
+                  vextracti128 xmm5, ymm0, 1
+                  vpaddq xmm0, xmm0, xmm5
+                  vpshufd xmm5, xmm0, 78
+                  vpaddq xmm0, xmm0, xmm5
+                  vmovq rax, xmm0
+                  vextracti128 xmm5, ymm1, 1
+                  vpaddq xmm1, xmm1, xmm5
+                  vpshufd xmm5, xmm1, 78
+                  vpaddq xmm1, xmm1, xmm5
+                  vmovq r10, xmm1
+                  .Ldb_pc_scalar:
+                  cmp r8, rcx
+                  jge .Ldb_pc_done
+                  mov r11, qword ptr [rdi+r8*8]
+                  mov rdx, qword ptr [rip+.Ldb_pc_mask]
+                  and r11, rdx
+                  mov rdx, qword ptr [rip+.Ldb_pc_prefix]
+                  cmp r11, rdx
+                  jne .Ldb_pc_skip
+                  mov r11, qword ptr [rsi+r8*8]
+                  cmp r11, 5
+                  jle .Ldb_pc_skip
+                  add rax, 1
+                  add r10, r11
+                  .Ldb_pc_skip:
+                  add r8, 1
+                  jmp .Ldb_pc_scalar
+                  .Ldb_pc_done:
+                  mov qword ptr [r9], rax
+                  mov qword ptr [r9+8], r10
+                  vzeroupper
+                  leave
+                  ret
+                  .Ldb_pc_prefix:
+                  .quad 0x0000315F72657375
+                  .Ldb_pc_mask:
+                  .quad 0x0000FFFFFFFFFFFF
+                  .Ldb_pc_five:
+                  .quad 5);
+};
+
+// 16-bit radix histogram of signed values (high 16 bits after flipping the
+// sign so unsigned bin order equals signed numeric order).
+function<void> db_hist16(string*: values, int64: count, string*: hist) {
+    inline__asm__(xor r8, r8
+                  mov r9, 9223372036854775808
+                  .Ldb_h16_loop:
+                  cmp r8, rsi
+                  jge .Ldb_h16_done
+                  mov rax, qword ptr [rdi+r8*8]
+                  xor rax, r9
+                  shr rax, 48
+                  add qword ptr [rdx+rax*8], 1
+                  add r8, 1
+                  jmp .Ldb_h16_loop
+                  .Ldb_h16_done:
+                  leave
+                  ret);
+};
+
+struct db_split {
+    int64 sumAbove;
+    int64 count;
+    int64 cap;
+    string* candVals;
+    string* candIds;
+    int64 overflow;
+}
+
+// Second radix pass: sum values above `bin`, collect values in `bin`.
+function<void> db_split16(string*: values, string*: ids, int64: count,
+                          string*: hist, int64: bin, db_split: out) {
+    inline__asm__(push r12
+                  push r13
+                  push r14
+                  push r15
+                  mov r10, qword ptr [r9]
+                  mov r12, qword ptr [r9+8]
+                  mov r13, qword ptr [r9+16]
+                  mov r14, qword ptr [r9+24]
+                  mov r15, qword ptr [r9+32]
+                  mov rbx, 9223372036854775808
+                  xor r8, r8
+                  .Ldb_s16_loop:
+                  cmp r8, rdx
+                  jge .Ldb_s16_done
+                  mov r11, qword ptr [rdi+r8*8]
+                  mov rax, r11
+                  xor rax, rbx
+                  shr rax, 48
+                  cmp rax, r8
+                  ja .Ldb_s16_above
+                  jb .Ldb_s16_next
+                  cmp r12, r13
+                  jae .Ldb_s16_overflow
+                  mov qword ptr [r14+r12*8], r11
+                  mov rax, qword ptr [rsi+r8*8]
+                  mov qword ptr [r15+r12*8], rax
+                  add r12, 1
+                  jmp .Ldb_s16_next
+                  .Ldb_s16_above:
+                  add r10, r11
+                  jmp .Ldb_s16_next
+                  .Ldb_s16_overflow:
+                  mov qword ptr [r9+40], 1
+                  .Ldb_s16_next:
+                  add r8, 1
+                  jmp .Ldb_s16_loop
+                  .Ldb_s16_done:
+                  mov qword ptr [r9], r10
+                  mov qword ptr [r9+8], r12
+                  pop r15
+                  pop r14
+                  pop r13
+                  pop r12
+                  leave
+                  ret);
+};
+
+struct db_collect {
+    int64 count;
+    int64 cap;
+    string* candVals;
+    string* candIds;
+    int64 overflow;
+}
+
+// Collect rows with value >= threshold into the candidate arrays.
+function<void> db_collect_ge(string*: values, string*: ids, int64: count,
+                             int64: threshold, db_collect: out) {
+    inline__asm__(push r12
+                  push r13
+                  mov r10, qword ptr [r8]
+                  mov r11, qword ptr [r8+8]
+                  mov r12, qword ptr [r8+16]
+                  mov r13, qword ptr [r8+24]
+                  xor r9, r9
+                  .Ldb_cg_loop:
+                  cmp r9, rdx
+                  jge .Ldb_cg_done
+                  mov rax, qword ptr [rdi+r9*8]
+                  cmp rax, rcx
+                  jl .Ldb_cg_next
+                  cmp r10, r11
+                  jae .Ldb_cg_overflow
+                  mov qword ptr [r12+r10*8], rax
+                  mov rbx, qword ptr [rsi+r9*8]
+                  mov qword ptr [r13+r10*8], rbx
+                  add r10, 1
+                  jmp .Ldb_cg_next
+                  .Ldb_cg_overflow:
+                  mov qword ptr [r8+32], 1
+                  .Ldb_cg_next:
+                  add r9, 1
+                  jmp .Ldb_cg_loop
+                  .Ldb_cg_done:
+                  mov qword ptr [r8], r10
+                  pop r13
+                  pop r12
+                  leave
+                  ret);
+};

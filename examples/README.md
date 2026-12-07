@@ -35,17 +35,25 @@ Run any example with:
 | `fibonacci.paper` | Recursion and `while`. |
 | `tour.paper` | Dynamic values, casting, strings, vectors, random numbers, file I/O. |
 | `vector.paper` | `Vector<int>`, indexing, append, length, nested vectors. |
+| `threads.paper` | `Threads.Thread`: start a worker, join it with `lock()`, query `isRunning`. |
+| `vectors.paper` | `Vector<int>` lifecycle: append, index reads/writes (including growth), `insert`, `remove`, `reverse`, `pop`, `clear`, `length`. |
 | `bytes.paper` | `bytes` buffers, binary-safe file `read_at`/`write_bytes`, `parse_int`, `parse_float`. |
-| `sys.paper` | `Sys`: environment lookup, shell exit codes, combined-output capture. |
+| `sys.paper` | `Sys`: environment lookup, shell exit codes, combined-output capture, epoch time and sleep. |
 | `constants.paper` | Top-level `const` values inlined at use. |
+| `formatting.paper` | `str(value)` and implicit `string + value` formatting for numbers, bools, chars, dynamic values and wide strings. |
+| `lines.paper` | `read_line()`: unbounded stdin lines with a running label, no fixed buffer; EOF ends the loop and prints the count. |
+| `strings.paper` | `string_trim`, search helpers, `string_slice`, `string_replace`, plus split/join on a small CSV. |
+| `wordfreq.paper` | stdin word frequency: `read_line`, `string_split`, `Map` counts, `Vector.reverse`, formatted output and `sys.time`. |
 | `map.paper` | Map bracket sugar (`at`/`set`), compound updates and a self-referential linked list. |
+| `maps.paper` | The built-in `Map<K,V>`: literals, index reads/writes, `+=`, `find`/`get`/`has`/`length`, dynamic keys. |
 | `rnd.paper` | Integer and double `rnd` with a text buffer. |
 | `fileio.paper` | File handles, write/append/read, optional path from `argv[1]`. |
 | `inline_asm.paper` | Raw `inline__asm__` block with a direct `leave; ret` return. |
 | `c_ffi.paper` | Embedded C, external C declarations, `C_LIB`, floats and pointers. |
-| `math.paper` | The bundled pure-Paper `math` library: `isqrt`, `gcd`, `sqrt`, `hypot`. |
+| `math.paper` | The bundled pure-Paper `math` library: `math.isqrt`, `math.gcd`, `math.sqrt`, `math.hypot`. |
 | `structs.paper` | `struct` / `class`, field defaults, `public`/`private`, methods, `this` and `T*` handles. |
-| `paperwindow.paper` | The bundled X11 `PaperWindow` library: exported class, window loop, capped by `argv[1]`. |
+| `paperwindow.paper` | The bundled X11 `PaperWindow` library: `PaperWindow.Window` loop, capped by `argv[1]`. |
+| `namespaces.paper` | `namespace` functions, constants, structs/classes, qualified calls and qualified local types. |
 
 `paper run` forwards arguments after `--` to the program:
 

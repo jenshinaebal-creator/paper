@@ -1,0 +1,84 @@
+<IMPORT>MainLib<IMPORT>
+<C_IMPORT>pthread.h<C_IMPORT>
+<C_IMPORT>stdlib.h<C_IMPORT>
+<C_LIB>pthread<C_LIB>
+
+// A deliberately thin pthread wrapper: the Paper side owns the handle and the
+// policy, the C bridge only calls pthread_create/join/cancel/detach.
+// pthread start routine for startArg: `raw` is a malloc'd {entry, arg} pair.
+__C__function<void*> thread_entry(void*: raw) {
+    void** pair = (void**)raw;
+    void* entry = pair[0];
+    void* arg = pair[1];
+    free(raw);
+    ((void (*)(void*))entry)(arg);
+    return NULL;
+}
+
+__C__function<int64> thread_spawn_arg(void*: entry, void*: arg) {
+    void** pair = (void**)malloc(2 * sizeof(void*));
+    if (pair == NULL) return 0;
+    pair[0] = entry;
+    pair[1] = arg;
+    pthread_t thread;
+    int rc = pthread_create(&thread, NULL, thread_entry, pair);
+    if (rc != 0) {
+        free(pair);
+        return 0;
+    }
+    return (long long)thread;
+}
+
+__C__function<void> thread_join(int64: handle) {
+    if (handle != 0) pthread_join((pthread_t)handle, NULL);
+}
+
+__C__function<void> thread_cancel(int64: handle) {
+    if (handle != 0) pthread_cancel((pthread_t)handle);
+}
+
+__C__function<void> thread_detach(int64: handle) {
+    if (handle != 0) pthread_detach((pthread_t)handle);
+}
+
+namespace Threads {
+// Thread is a joinable pthread handle. A fresh declaration holds 0 (not
+// running). start() runs a zero-argument function<void> on a new thread;
+// lock() waits for it to finish and reaps it; stop() requests cancellation and
+// detaches so the caller never blocks. Cancellation only takes effect where
+// libc allows it, so a tight Paper loop may outlive stop().
+class Thread {
+    public int64 handle = 0;
+
+    public function<int> start(void*: entry) {
+        return startArg(entry, void*: 0);
+    };
+
+    public function<int> startArg(void*: entry, void*: arg) {
+        if (handle != 0) return -2;
+        if (entry == void*: 0) return -3;
+        handle = thread_spawn_arg(entry, arg);
+        if (handle == 0) return -1;
+        return 0;
+    };
+
+    public function<void> lock() {
+        if (handle != 0) {
+            thread_join(handle);
+            handle = 0;
+        };
+    };
+
+    public function<void> stop() {
+        if (handle != 0) {
+            thread_cancel(handle);
+            thread_detach(handle);
+            handle = 0;
+        };
+    };
+
+    public function<bool> isRunning() {
+        return handle != 0;
+    };
+}
+}

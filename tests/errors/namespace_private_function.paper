@@ -1,0 +1,9 @@
+<IMPORT>MainLib<IMPORT>
+
+namespace a {
+    private function<int> raw() { return 1; };
+}
+
+function<void> main() {
+    print(a.raw());
+};

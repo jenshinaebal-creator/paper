@@ -1,0 +1,20 @@
+<IMPORT>Maps<IMPORT>
+<IMPORT>MainLib<IMPORT>
+
+struct mapbox {
+    Map<string,int> data;
+    int marker = 3;
+}
+
+function<Map<string,int>> maplib_make() {
+    Map<string,int> m = {"seed": 11};
+    return m;
+};
+
+function<int> maplib_sum(Map<string,int>: m) {
+    return m["a"] + m["b"];
+};
+
+function<void> maplib_fill(Map<string,int>: m, int: value) {
+    m["filled"] = value;
+};

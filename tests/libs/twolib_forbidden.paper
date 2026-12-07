@@ -1,0 +1,6 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>twolib.one<IMPORT>
+
+function<void> main() {
+    print(two.value());
+};

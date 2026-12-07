@@ -1,0 +1,26 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Vector<IMPORT>
+
+function<void> main() {
+    Vector<string> parts = string_split("a,b,,c", ",");
+    print(parts.length());
+    int i = 0;
+    while (i < parts.length()) {
+        print("[" + parts[i] + "]");
+        i += 1;
+    };
+
+    Vector<string> repeated = string_split("x--y--z", "--");
+    print(repeated.length());
+    print(repeated[0]);
+    print(repeated[1]);
+    print(repeated[2]);
+
+    Vector<string> emptySeparator = string_split("abc", "");
+    print(emptySeparator.length());
+    print(emptySeparator[0]);
+
+    Vector<string> emptyText = string_split("", ",");
+    print(emptyText.length());
+    print("[" + emptyText[0] + "]");
+};
