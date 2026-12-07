@@ -36,8 +36,9 @@ PAPER_BIN=./paper ./tests/run.sh
 ```
 
 `src/build.sh` selects a compiler in this order: `$PAPER`, `./paper`,
-`src/bootstrap/paper`, a `paper` on `PATH`, then `src/fetch-bootstrap.sh`
-(checksummed download; `PAPER_BOOTSTRAP_URL` overrides the release base). `BUILD_DIR` selects the scratch directory and `OUT`
+`src/bootstrap/paper`, `src/fetch-bootstrap.sh` (forced with
+`PAPER_BOOTSTRAP_FORCE=1`, checksummed download; `PAPER_BOOTSTRAP_URL`
+overrides the release base), then a `paper` on `PATH`. `BUILD_DIR` selects the scratch directory and `OUT`
 the output binary. After linking the compiler, the script uses it to compile
 `runtime/MainLib.paper`, `StdFileIO.paper`, `Rnd_O.paper` and `Vector.paper`
 with `--library --runtime-symbols`, merges them with `ld -r`, and writes

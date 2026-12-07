@@ -24,7 +24,7 @@ if [[ -e paper || -e src/bootstrap/paper ]]; then
     exit 1
 fi
 
-make >/dev/null
+PAPER_BOOTSTRAP_FORCE=1 make >/dev/null
 version=$(./paper --version)
 if [[ "$version" != "paper 2.0.0" ]]; then
     echo "bootstrap-clean: unexpected version '$version'" >&2

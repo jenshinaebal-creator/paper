@@ -20,6 +20,9 @@ if [[ -z "$paper_bin" ]]; then
         paper_bin=$root/paper
     elif [[ -x "$root/src/bootstrap/paper" ]]; then
         paper_bin=$root/src/bootstrap/paper
+    elif [[ "${PAPER_BOOTSTRAP_FORCE:-0}" == "1" && -x "$root/src/fetch-bootstrap.sh" ]]; then
+        "$root/src/fetch-bootstrap.sh" "$root/src/bootstrap"
+        paper_bin=$root/src/bootstrap/paper
     elif command -v paper >/dev/null 2>&1; then
         paper_bin=$(command -v paper)
     elif [[ -x "$root/src/fetch-bootstrap.sh" ]]; then

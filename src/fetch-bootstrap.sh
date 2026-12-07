@@ -37,7 +37,7 @@ download() {
     rm -f "$tmp"
     echo "paper: fetching $(basename "$target")" >&2
     if command -v curl >/dev/null 2>&1; then
-        curl -fL --retry 3 --connect-timeout 20 -o "$tmp" "$url"
+        curl -fsSL --retry 3 --connect-timeout 20 -o "$tmp" "$url"
     elif command -v wget >/dev/null 2>&1; then
         wget -q -O "$tmp" "$url"
     else

@@ -10,6 +10,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Bootstrap, suite and differential
+        env:
+          PAPER_BOOTSTRAP_FORCE: "1"
         run: |
           make test
           ./tests/differential.sh

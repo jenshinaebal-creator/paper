@@ -68,7 +68,9 @@ generated programs. A clean checkout needs no compiler: `make` downloads a check
 seed from the `bootstrap-2.0.0` GitHub release into `src/bootstrap/` when
 `./paper`, a local seed and a `paper` on `PATH` are all absent. Offline builds
 can place one in `src/bootstrap/paper` or set `PAPER=...`; mirrors can set
-`PAPER_BOOTSTRAP_URL`.
+`PAPER_BOOTSTRAP_URL`. `PAPER_BOOTSTRAP_FORCE=1` makes the build fetch the
+verified seed instead of using a compiler on `PATH` (used by the clean-checkout
+test and CI).
 Set `PAPER_CXX` to use a different linker driver.
 
 ## Commands
