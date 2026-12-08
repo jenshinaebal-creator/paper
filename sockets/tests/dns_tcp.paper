@@ -1,0 +1,169 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>sockets<IMPORT>
+<IMPORT>assembly<IMPORT>
+
+// The resolver is synchronous, so the mock DNS server runs in a forked child.
+// This exercises both limitations end to end: a UDP answer with TC set forces
+// the TCP fallback, the TCP answer carries only a CNAME, and the follow-up
+// query for the canonical name returns the final A record.
+function<int64> raw_fork() {
+    inline__asm__(mov rax, 57
+                  syscall
+                  leave
+                  ret);
+};
+
+function<int64> raw_wait4(int64: pid, string*: status, int64: options,
+                         int64: rusage) {
+    inline__asm__(mov rax, 61
+                  mov r10, rcx
+                  syscall
+                  leave
+                  ret);
+};
+
+function<void> raw_exit(int64: code) {
+    inline__asm__(mov rax, 60
+                  syscall);
+};
+
+function<int64> load4(string*: pointer, int64: offset) {
+    inline__asm__(mov eax, dword ptr [rdi+rsi]
+                  leave
+                  ret);
+};
+
+function<bytes> read_exact(Sockets.Socket: socket, int64: count) {
+    bytes result = bytes_alloc(0);
+    int64 got = 0;
+    while (got < count) {
+        bytes chunk = socket.recv_bytes(count - got);
+        if (chunk.length() == 0) return result;
+        result.append_bytes(chunk);
+        got += chunk.length();
+    };
+    return result;
+};
+
+function<bytes> dns_response(bytes: query, int64: flags, int64: answers) {
+    bytes reply = bytes_alloc(0);
+    reply.append_bytes(query);
+    if (reply.length() < 12) return bytes_alloc(0);
+    reply[2] = char: ((flags >> 8) & 255);
+    reply[3] = char: (flags & 255);
+    reply[6] = char: ((answers >> 8) & 255);
+    reply[7] = char: (answers & 255);
+    return reply;
+};
+
+function<bytes> cname_record() {
+    bytes answer = bytes_alloc(0);
+    answer.append_char(char: 0xC0);
+    answer.append_char(char: 0x0C);      // owner: pointer to the question name
+    answer.append_char(char: 0);
+    answer.append_char(char: 5);         // CNAME
+    answer.append_char(char: 0);
+    answer.append_char(char: 1);         // IN
+    answer.append_char(char: 0);
+    answer.append_char(char: 0);
+    answer.append_char(char: 0);
+    answer.append_char(char: 0);         // TTL 0
+    answer.append_char(char: 0);
+    answer.append_char(char: 10);        // rdlength
+    answer.append_char(char: 4);
+    answer.append_string("real");
+    answer.append_char(char: 4);
+    answer.append_string("test");
+    answer.append_char(char: 0);
+    return answer;
+};
+
+function<bytes> address_record(int64: address) {
+    bytes answer = bytes_alloc(0);
+    answer.append_char(char: 0xC0);
+    answer.append_char(char: 0x0C);
+    answer.append_char(char: 0);
+    answer.append_char(char: 1);         // A
+    answer.append_char(char: 0);
+    answer.append_char(char: 1);         // IN
+    answer.append_char(char: 0);
+    answer.append_char(char: 0);
+    answer.append_char(char: 0);
+    answer.append_char(char: 0);         // TTL 0
+    answer.append_char(char: 0);
+    answer.append_char(char: 4);         // rdlength
+    answer.append_char(char: 203);
+    answer.append_char(char: 0);
+    answer.append_char(char: 113);
+    answer.append_char(char: address);
+    return answer;
+};
+
+function<int64> serve(Sockets.Socket: udp_server,
+                      Sockets.Socket: tcp_server) {
+    Sockets.Datagram query = udp_server.recv_from(4096);
+    if (query.length == 0) return 1;
+    bytes truncated = dns_response(query.data, 0x8380, 0);   // QR|RD|RA|TC
+    if (udp_server.send_to_bytes("127.0.0.1", query.port, truncated) < 0)
+        return 2;
+
+    Sockets.Socket client = tcp_server.accept();
+    if (client.valid() == false) return 3;
+    bytes length_buffer = read_exact(client, 2);
+    if (length_buffer.length() != 2) return 4;
+    int64 query_length = (int: length_buffer[0] << 8) | int: length_buffer[1];
+    bytes request = read_exact(client, query_length);
+    if (request.length() != query_length) return 5;
+
+    bytes reply = dns_response(request, 0x8180, 1);
+    reply.append_bytes(cname_record());
+    bytes framed = bytes_alloc(0);
+    framed.append_char(char: ((reply.length() >> 8) & 255));
+    framed.append_char(char: (reply.length() & 255));
+    framed.append_bytes(reply);
+    if (client.send_bytes(framed) < 0) return 6;
+    client.close();
+
+    // The resolver now asks for real.test over UDP.
+    Sockets.Datagram followup = udp_server.recv_from(4096);
+    if (followup.length == 0) return 7;
+    bytes final_reply = dns_response(followup.data, 0x8180, 1);
+    final_reply.append_bytes(address_record(7));
+    if (udp_server.send_to_bytes("127.0.0.1", followup.port, final_reply) < 0)
+        return 8;
+    tcp_server.close();
+    udp_server.close();
+    return 0;
+};
+
+function<int> main() {
+    Sockets.Socket tcp_server;
+    if (tcp_server.tcp() == false) panic("tcp");
+    if (tcp_server.set_reuse_address(true) == false) panic("reuse");
+    if (tcp_server.bind("127.0.0.1", 0) != 0) panic("bind tcp");
+    if (tcp_server.listen(4) != 0) panic("listen");
+    int64 port = tcp_server.local_port();
+
+    Sockets.Socket udp_server;
+    if (udp_server.udp() == false) panic("udp");
+    if (udp_server.set_reuse_address(true) == false) panic("reuse udp");
+    if (udp_server.bind("127.0.0.1", port) != 0) panic("bind udp");
+
+    int64 pid = raw_fork();
+    if (pid < 0) panic("fork");
+    if (pid == 0) {
+        raw_exit(serve(udp_server, tcp_server));
+    };
+
+    string answer = Sockets.lookup4_at("127.0.0.1", port, "www.cname.test");
+    string status = alloc(16);
+    raw_wait4(pid, status, 0, 0);
+    int64 child = (load4(status, 0) >> 8) & 255;
+
+    tcp_server.close();
+    udp_server.close();
+    if (child != 0) panic("mock dns child: " + child);
+    if (answer != "203.0.113.7") panic("dns answer: [" + answer + "]");
+    print("dns tcp + cname ok");
+    return 0;
+};

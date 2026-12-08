@@ -1,0 +1,51 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>sockets<IMPORT>
+
+function<int> main() {
+    string group = "239.255.42.42";
+
+    Sockets.Socket receiver;
+    if (receiver.udp() == false) panic("receiver udp");
+    if (receiver.set_reuse_address(true) == false) panic("reuse");
+    if (receiver.bind("0.0.0.0", 0) != 0) panic("bind: " + receiver.error_text());
+    if (receiver.join_multicast4(group, "127.0.0.1") == false) {
+        // Some containers disable multicast; treat EADDRNOTAVAIL/ENODEV as skip.
+        if (receiver.error() == 99 || receiver.error() == 19) {
+            print("multicast skipped");
+            receiver.close();
+            return 0;
+        };
+        panic("join: " + receiver.error_text());
+    };
+    int64 port = receiver.local_port();
+    receiver.set_timeout(1000);
+
+    Sockets.Socket sender;
+    if (sender.udp() == false) panic("sender udp");
+    if (sender.set_multicast_interface("127.0.0.1") == false)
+        panic("interface: " + sender.error_text());
+    if (sender.set_multicast_ttl(1) == false) panic("ttl");
+    if (sender.set_multicast_loop(true) == false) panic("loop");
+    if (sender.send_to(group, port, "multicast") != 9)
+        panic("send: " + sender.error_text());
+
+    Sockets.Datagram packet = receiver.recv_from(64);
+    if (packet.length != 9) {
+        if (receiver.error() == 11) {
+            print("multicast skipped (no loopback delivery)");
+            sender.close();
+            receiver.close();
+            return 0;
+        };
+        panic("receive: " + receiver.error_text());
+    };
+    if (packet.data.to_string() != "multicast")
+        panic("payload: " + packet.data.to_string());
+
+    if (receiver.leave_multicast4(group, "127.0.0.1") == false)
+        panic("leave: " + receiver.error_text());
+    sender.close();
+    receiver.close();
+    print("multicast ok");
+    return 0;
+};

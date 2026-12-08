@@ -1,0 +1,33 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>sockets<IMPORT>
+
+function<int> main() {
+    Sockets.Socket server;
+    if (server.tcp() == false) panic("server");
+    if (server.bind("127.0.0.1", 0) != 0) panic("bind");
+    if (server.listen(1) != 0) panic("listen");
+
+    Sockets.Socket client;
+    if (client.tcp() == false) panic("client");
+    if (client.connect("127.0.0.1", server.local_port()) != 0) panic("connect");
+    Sockets.Socket accepted = server.accept();
+    if (accepted.valid() == false) panic("accept");
+
+    bytes payload = bytes_from_string("bin");
+    payload.append_char('\0');
+    payload.append_string("tail");
+    if (payload.length() != 8) panic("payload length");
+    if (client.send_bytes(payload) != 8) panic("send_bytes: " + client.error_text());
+
+    bytes received = accepted.recv_bytes(64);
+    if (received.length() != 8) panic("recv_bytes length: " + received.length());
+    if (received[1] != 'i') panic("recv_bytes byte 1");
+    if (int: received[3] != 0) panic("recv_bytes NUL");
+    if (received.to_string() != "bin") panic("recv_bytes string");
+
+    accepted.close();
+    client.close();
+    server.close();
+    print("bytes ok");
+    return 0;
+};

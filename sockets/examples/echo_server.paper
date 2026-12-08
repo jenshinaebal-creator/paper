@@ -1,0 +1,47 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Vector<IMPORT>
+<IMPORT>sockets<IMPORT>
+
+// Sequential TCP echo server. No threads: one connection at a time, which is
+// enough to prove the accept/recv/send path and easy to reason about.
+//
+//   ./paper run sockets/examples/echo_server.paper -- 6767
+function<int> main(int: argc, Vector<string>: argv) {
+    int64 port = 6767;
+    if (argc > 1) port = parse_int(argv[1], 10);
+    string host = "0.0.0.0";
+    if (argc > 2) host = argv[2];
+
+    Sockets.Socket server;
+    if (server.tcp() == false) {
+        eprint("socket: " + server.error_text());
+        return 1;
+    };
+    server.set_reuse_address(true);
+    if (server.bind(host, port) != 0) {
+        eprint("bind: " + server.error_text());
+        return 1;
+    };
+    if (server.listen(16) != 0) {
+        eprint("listen: " + server.error_text());
+        return 1;
+    };
+    print("listening on " + server.local_address() + ":" + server.local_port());
+
+    while (true) {
+        Sockets.Socket client = server.accept();
+        if (client.valid() == false) {
+            eprint("accept: " + server.error_text());
+            continue;
+        };
+        print("client " + client.peer_address() + ":" + client.peer_port());
+        string data = client.recv(4096);
+        if (data != "") {
+            client.send_all(data);
+        } else if (client.error() != 0) {
+            eprint("recv: " + client.error_text());
+        };
+        client.close();
+    };
+    return 0;
+};

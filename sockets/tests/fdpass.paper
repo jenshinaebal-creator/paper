@@ -1,0 +1,53 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Vector<IMPORT>
+<IMPORT>sockets<IMPORT>
+
+function<int> main() {
+    Sockets.SocketPair channel = Sockets.unix_pair();
+    if (channel.error != 0) panic("pair: " + Sockets.errno_text(channel.error));
+    if (channel.first.valid() == false || channel.second.valid() == false)
+        panic("pair handles");
+
+    if (channel.first.send_all("pair") != 4) panic("pair send");
+    if (channel.second.recv(16) != "pair") panic("pair recv");
+
+    Sockets.Credentials peer = channel.first.peer_credentials();
+    if (peer.error != 0) panic("peercred: " + Sockets.errno_text(peer.error));
+    if (peer.pid <= 0) panic("peer pid");
+
+    Sockets.SocketPair payload = Sockets.unix_pair();
+    if (payload.error != 0) panic("payload pair");
+    if (channel.second.enable_credentials() == false)
+        panic("enable credentials: " + channel.second.error_text());
+    if (channel.first.send_fd("descriptor", payload.first.fd()) != 10)
+        panic("send_fd: " + channel.first.error_text());
+
+    Sockets.ReceivedMessage message = channel.second.recv_fds(64);
+    if (message.data.to_string() != "descriptor")
+        panic("recv data: " + message.data.to_string());
+    if (message.fds.length() != 1) panic("fd count: " + message.fds.length());
+    if (message.fd < 0) panic("first fd");
+    if (message.pid <= 0) panic("scm credentials pid");
+    if (message.uid < 0 || message.gid < 0) panic("scm credentials ids");
+
+    Sockets.Socket adopted;
+    adopted.attach(message.fds[0], Sockets.AF_UNIX, Sockets.SOCK_STREAM);
+    if (adopted.valid() == false) panic("adopted");
+    if (payload.second.send_all("through") != 7) panic("payload send");
+    if (adopted.recv(16) != "through") panic("adopted recv");
+
+    Sockets.SocketPair datagrams = Sockets.unix_dgram_pair();
+    if (datagrams.error != 0) panic("dgram pair");
+    if (datagrams.first.send_all("dgram") != 5) panic("dgram send");
+    if (datagrams.second.recv(16) != "dgram") panic("dgram recv");
+
+    adopted.close();
+    datagrams.first.close();
+    datagrams.second.close();
+    payload.first.close();
+    payload.second.close();
+    channel.first.close();
+    channel.second.close();
+    print("fd passing ok");
+    return 0;
+};

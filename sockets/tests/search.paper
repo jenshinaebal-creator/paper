@@ -1,0 +1,118 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Vector<IMPORT>
+<IMPORT>sockets<IMPORT>
+<IMPORT>assembly<IMPORT>
+
+function<int64> raw_fork() {
+    inline__asm__(mov rax, 57
+                  syscall
+                  leave
+                  ret);
+};
+
+function<int64> raw_wait4(int64: pid, string*: status, int64: options,
+                         int64: rusage) {
+    inline__asm__(mov rax, 61
+                  mov r10, rcx
+                  syscall
+                  leave
+                  ret);
+};
+
+function<void> raw_exit(int64: code) {
+    inline__asm__(mov rax, 60
+                  syscall);
+};
+
+function<int64> load4(string*: pointer, int64: offset) {
+    inline__asm__(mov eax, dword ptr [rdi+rsi]
+                  leave
+                  ret);
+};
+
+function<string> query_name(bytes: query) {
+    bytes name = bytes_alloc(0);
+    int64 index = 12;
+    while (index < query.length()) {
+        int64 length = int: query[index];
+        if (length == 0) break;
+        if (name.length() > 0) name.append_char(char: 46);
+        int64 offset = 0;
+        while (offset < length && index + 1 + offset < query.length()) {
+            name.append_char(char: query[index + 1 + offset]);
+            offset += 1;
+        };
+        index += 1 + length;
+    };
+    return name.to_string();
+};
+
+function<bytes> answer_for(bytes: query) {
+    bytes reply = bytes_alloc(0);
+    reply.append_bytes(query);
+    reply[2] = char: 0x81;
+    reply[3] = char: 0x80;
+    reply[6] = char: 0;
+    reply[7] = char: 1;
+    reply.append_char(char: 0xC0);
+    reply.append_char(char: 0x0C);
+    reply.append_char(char: 0);
+    reply.append_char(char: 1);
+    reply.append_char(char: 0);
+    reply.append_char(char: 1);
+    reply.append_char(char: 0);
+    reply.append_char(char: 0);
+    reply.append_char(char: 0);
+    reply.append_char(char: 0);
+    reply.append_char(char: 0);
+    reply.append_char(char: 4);
+    reply.append_char(char: 203);
+    reply.append_char(char: 0);
+    reply.append_char(char: 113);
+    reply.append_char(char: 9);
+    return reply;
+};
+
+function<int64> serve(Sockets.Socket: server, string: expected) {
+    Sockets.Datagram query = server.recv_from(4096);
+    if (query.length == 0) return 1;
+    string name = query_name(query.data);
+    if (name != expected) return 9;
+    bytes reply = answer_for(query.data);
+    if (server.send_to_bytes("127.0.0.1", query.port, reply) < 0) return 2;
+    return 0;
+};
+
+function<int> main() {
+    Vector<string> domains = Sockets.search_domains();
+    if (domains.length() == 0) {
+        print("search skipped");
+        return 0;
+    };
+
+    // With the default ndots=1 a single-label name is tried with the first
+    // search domain before the bare name; ndots=0 reverses that order.
+    int64 ndots = Sockets.ndots();
+    string expected = "searchprobe";
+    if (ndots > 0) expected = "searchprobe." + domains[0];
+
+    Sockets.Socket server;
+    if (server.udp() == false) panic("udp");
+    if (server.bind("127.0.0.1", 0) != 0) panic("bind");
+    int64 port = server.local_port();
+
+    int64 pid = raw_fork();
+    if (pid < 0) panic("fork");
+    if (pid == 0) raw_exit(serve(server, expected));
+
+    string answer = Sockets.resolve4_at("127.0.0.1", port, "searchprobe");
+    string status = alloc(16);
+    raw_wait4(pid, status, 0, 0);
+    int64 child = (load4(status, 0) >> 8) & 255;
+    server.close();
+
+    if (child != 0) panic("mock search child: " + child);
+    if (answer != "203.0.113.9") panic("search answer: [" + answer + "]");
+    print("search ok");
+    return 0;
+};

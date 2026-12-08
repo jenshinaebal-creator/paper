@@ -1,0 +1,24 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Vector<IMPORT>
+<IMPORT>Maps<IMPORT>
+<IMPORT>http<IMPORT>
+
+// Parsed HTTP/1.x client on top of the sockets library. No TLS.
+//   ./paper run sockets/examples/http_client.paper -- example.com /
+function<int> main(int: argc, Vector<string>: argv) {
+    string host = "example.com";
+    string path = "/";
+    if (argc > 1) host = argv[1];
+    if (argc > 2) path = argv[2];
+
+    Http.Response response = Http.get(host, path);
+    if (response.error != 0) {
+        eprint("http error " + response.error);
+        return 1;
+    };
+    print(response.version + " " + response.status + " " + response.reason);
+    print("content-type: " + response.headers.get("content-type"));
+    print("content-length: " + response.headers.get("content-length"));
+    print("body bytes: " + response.body.length());
+    return 0;
+};

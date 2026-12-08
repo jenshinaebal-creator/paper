@@ -431,6 +431,53 @@ needing a `libX11.so` developer symlink. `examples/paperwindow.paper` takes an
 iteration cap from `argv[1]` and exits non-zero with a message when no display
 exists, so it builds and runs headless without hanging.
 
+### Bundled sockets library
+
+`sockets/sockets.paper` is a Linux x86-64 TCP/UDP, IPv6 and Unix-domain socket
+library written entirely in Paper with raw `syscall` instructions; it has no C
+interop. `./install.sh` compiles it to `/lib/paper/sockets.o` (and the companion
+`sockets/http.paper` to `/lib/paper/http.o`).
+
+```paper
+<IMPORT>MainLib<IMPORT>
+<IMPORT>sockets<IMPORT>
+
+function<int> main() {
+    Sockets.Socket server;
+    server.tcp();
+    server.set_reuse_address(true);
+    server.bind("0.0.0.0", 6767);
+    server.listen(16);
+
+    while (true) {
+        Sockets.Socket client = server.accept();
+        if (client.valid() == false) continue;
+        client.send_all(client.recv(4096));
+        client.close();
+    };
+    return 0;
+};
+```
+
+`Sockets.Socket` covers `tcp`/`tcp6`/`udp`/`udp6`/`unix_*`, `connect`,
+`connect_any` (dual-stack over all AAAA then A answers), `bind*`, `listen`,
+`accept`, `send*`/`recv*`, `shutdown*`, socket options, `poll` helpers,
+multicast membership, SOCKS5 and HTTP CONNECT proxies, and SCM_RIGHTS descriptor
+passing. DNS is in-library: `/etc/hosts`, search domains and `ndots` from
+`/etc/resolv.conf`, CNAME following, and TCP fallback when a UDP answer is
+truncated. `Datagram`, `Credentials`, `ReceivedMessage` and `SocketPair` are
+exported structs.
+
+`sockets/http.paper` exports `Http.Response`, `Http.get`, `Http.get_at` and
+`Http.request_on`; it parses headers, Content-Length, chunked encoding and
+binary bodies. It is plain HTTP: TLS is deliberately not implemented, because a
+correct TLS stack needs a full cryptography and X.509 layer rather than a socket
+wrapper. See `sockets/README.md` for the complete API and the exact scope.
+
+`sockets/build.sh` builds both libraries into `.build/paper-libs` by default,
+and `sockets/test.sh` runs the TCP, UDP, IPv6, Unix, DNS, HTTP, proxy,
+multicast, descriptor-passing and error-path tests.
+
 ### Inline assembly
 
 ```paper

@@ -1,0 +1,33 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>sockets<IMPORT>
+
+function<int> main() {
+    Sockets.Socket server;
+    if (server.tcp() == false) panic("server tcp");
+    if (server.bind("127.0.0.1", 0) != 0) panic("bind");
+    if (server.listen(4) != 0) panic("listen");
+    int64 port = server.local_port();
+
+    // A zeroed Socket with no open() call: connect_any picks the family.
+    Sockets.Socket client;
+    int64 code = client.connect_any("localhost", port, 3000);
+    if (code != 0) panic("connect_any: " + client.error_text());
+    if (client.family_id() != Sockets.AF_INET) panic("expected IPv4 fallback");
+    if (client.kind_id() != Sockets.SOCK_STREAM) panic("kind changed");
+
+    Sockets.Socket accepted = server.accept();
+    if (accepted.valid() == false) panic("accept");
+    if (client.send_all("any") != 3) panic("send");
+    if (accepted.recv(8) != "any") panic("recv");
+
+    accepted.close();
+    client.close();
+    server.close();
+
+    Sockets.Socket literal;
+    if (literal.connect_any("127.0.0.1", 1, 100) >= 0)
+        panic("connected to a dead port");
+    literal.close();
+    print("connect_any ok");
+    return 0;
+};

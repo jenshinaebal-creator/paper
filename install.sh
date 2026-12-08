@@ -5,10 +5,11 @@
 #   PAPER_BINDIR=... ./install.sh
 #   PAPER_LIBDIR=... ./install.sh
 #
-# Every library source in math/, libs/, PaperWindow/, StringMath/ and Threads/ is compiled
-# with --library and copied into the library store. The file basename without
-# .paper is the import name, which is why math/math.paper installs as
-# /lib/paper/math.o and is imported with <IMPORT>math<IMPORT>.
+# Every library source in math/, libs/, PaperWindow/, StringMath/, Threads/ and
+# sockets/ is compiled with --library and copied into the library store. The
+# file basename without .paper is the import name, which is why
+# math/math.paper installs as /lib/paper/math.o and is imported with
+# <IMPORT>math<IMPORT>.
 #
 # The Paper-hosted runtime in runtime/ is compiled with --runtime-symbols and
 # merged into /lib/paper/paper_runtime.o. It is the default runtime linked by
@@ -46,12 +47,18 @@ as_root install -m 755 ./paper "$bindir/paper"
 printf '==> creating the library store %s\n' "$libdir"
 as_root install -d "$libdir"
 
-# Collect library sources from the bundled directories.
+# Collect library sources from the bundled directories. sockets/sockets.paper
+# goes first because the companion sockets/http.paper imports it; PAPER_LIBPATH
+# points at the staging directory so dependencies resolve there before install.
 sources=""
-for dir in math libs PaperWindow StringMath Threads; do
+if [ -f "$root/sockets/sockets.paper" ]; then
+    sources="$root/sockets/sockets.paper"
+fi
+for dir in math libs PaperWindow StringMath Threads sockets; do
     [ -d "$root/$dir" ] || continue
     for src in "$root/$dir"/*.paper; do
         [ -e "$src" ] || continue
+        [ "$src" = "$root/sockets/sockets.paper" ] && continue
         sources="$sources $src"
     done
 done
@@ -68,7 +75,9 @@ else
     printf '==> building libraries\n'
     for src in $sources; do
         name=$(basename "$src" .paper)
-        "$bindir/paper" compile "$src" --library -o "$staging/$name.o"
+        PAPER_LIBDIR="$staging" \
+            PAPER_LIBPATH="$staging${PAPER_LIBPATH:+:$PAPER_LIBPATH}" \
+            "$bindir/paper" compile "$src" --library -o "$staging/$name.o"
         as_root install -m 644 "$staging/$name.o" "$libdir/$name.o"
         printf '    %s -> %s/%s.o\n' "${src#"$root"/}" "$libdir" "$name"
     done

@@ -1,0 +1,44 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>sockets<IMPORT>
+
+function<int> main() {
+    string path = "/tmp/paper-sockets-test.sock";
+    Sockets.unlink(path);
+
+    Sockets.Socket server;
+    if (server.unix_stream() == false) panic("unix: " + server.error_text());
+    if (server.bind_unix(path) != 0) panic("bind: " + server.error_text());
+    if (server.listen(4) != 0) panic("listen: " + server.error_text());
+
+    Sockets.Socket client;
+    if (client.unix_stream() == false) panic("client unix: " + client.error_text());
+    if (client.connect_unix(path) != 0) panic("connect: " + client.error_text());
+
+    Sockets.Socket accepted = server.accept();
+    if (accepted.valid() == false) panic("accept: " + server.error_text());
+    if (client.send_all("unix") != 4) panic("send");
+    if (accepted.recv(16) != "unix") panic("recv");
+
+    accepted.close();
+    client.close();
+    server.close();
+    Sockets.unlink(path);
+
+    // Abstract namespace: no filesystem entry, name starts with '@'.
+    string abstractPath = "@/tmp/paper-sockets-abstract";
+    Sockets.Socket abstractServer;
+    if (abstractServer.unix_dgram() == false) panic("abstract socket");
+    if (abstractServer.bind_unix(abstractPath) != 0)
+        panic("abstract bind: " + abstractServer.error_text());
+    Sockets.Socket abstractClient;
+    if (abstractClient.unix_dgram() == false) panic("abstract client");
+    if (abstractClient.send_to(abstractPath, 0, "abstract") != 8)
+        panic("abstract send: " + abstractClient.error_text());
+    Sockets.Datagram packet = abstractServer.recv_from(64);
+    if (packet.data.to_string() != "abstract") panic("abstract recv");
+    abstractClient.close();
+    abstractServer.close();
+
+    print("unix ok");
+    return 0;
+};

@@ -90,8 +90,9 @@ Implemented in this repository:
 * Bundled libraries: `math/` holds the pure-Paper `math` library;
   `PaperWindow/` holds the X11 window library; `StringMath/` holds the
   byte-oriented `StringMath` class library; `Threads/` holds the pthread-backed
-  `Threads.Thread` library; `./install.sh` installs `/bin/paper` and compiles
-  every bundled library into `/lib/paper`.
+  `Threads.Thread` library; `sockets/` holds the raw-syscall Linux socket
+  library `sockets` plus its `http` companion; `./install.sh` installs
+  `/bin/paper` and compiles every bundled library into `/lib/paper`.
 * Benchmarks: `benchmarks/` compares PaperDB (columnar analytical database)
   implemented in C++ (`-O3 -std=c++17`) and in Paper. `benchmarks/run.sh`
   builds both, generates CSV data, verifies checksums and prints per-workload
@@ -1055,6 +1056,37 @@ PAPER_LIBDIR=/tmp/libs ./paper compile code.paper --library
   and returns 1 with a message when no display is available so it never hangs
   headless.
 
+### Bundled sockets library (`sockets/sockets.paper`)
+
+* Linux x86-64 TCP/UDP, IPv6 and Unix-domain sockets implemented with raw
+  syscalls and `inline__asm__`; there is no `<C_IMPORT>`, `<C_LIB>` or
+  `__C__function` anywhere in `sockets/sockets.paper`.
+* Import `<IMPORT>sockets<IMPORT>` and use the `Sockets` namespace. `Socket`
+  wraps one descriptor as `fd + 1` (a zeroed imported struct is closed, not
+  stdin); `Datagram` carries datagram payload plus sender, `Credentials` is
+  `SO_PEERCRED`, `ReceivedMessage` is `recvmsg` with SCM_RIGHTS/credentials, and
+  `SocketPair` is `socketpair(2)`.
+* Surface: `tcp`/`tcp6`/`udp`/`udp6`/`unix_stream`/`unix_dgram`, `open`,
+  `connect`, `connect_any` (dual-stack across all AAAA then A answers),
+  `connect_ipv4`/`connect_ipv6`/`connect_unix`, `bind*`, `listen`, `accept`,
+  `send*`/`recv*`, `send_fd(s)`/`recv_fds`, `shutdown*`, `set_*` options,
+  `join_multicast4/6`, `wait_readable/writable`, `local_*`/`peer_*`, and
+  SOCKS5/HTTP CONNECT proxy handshakes. Errors are `-errno` with `error()` and
+  `error_text()`; `ERR_RESOLVE` (1000) and `ERR_PROXY` (1001) cover failures
+  before the kernel.
+* DNS is in-library: `/etc/hosts`, search domains and `ndots` from
+  `/etc/resolv.conf`, A/AAAA over UDP with a 1.5 s per-server timeout, CNAME
+  following (depth 8), and TCP retry when the TC bit is set. Public helpers:
+  `resolve4/6`, `resolve_all4/6`, `resolve`, `lookup*_at`, `resolve*_at`,
+  `search_domains`, `ndots`.
+* `sockets/http.paper` imports `sockets` and exports `Http.Response`,
+  `Http.get`/`get_at` and `Http.request_on`; it parses headers, Content-Length,
+  chunked transfer encoding and binary bodies. There is no TLS: `Http` is plain
+  HTTP and `sockets/README.md` documents the deliberate scope boundary.
+* Build with `sockets/build.sh` (defaults to `.build/paper-libs`) and verify
+  with `sockets/test.sh`. `install.sh` compiles `sockets.o` first, then the
+  companion `http.o`, because `http.paper` imports `sockets`.
+
 ### Inline assembly
 
 ```paper
@@ -1188,9 +1220,16 @@ __C__function<double> sqrt(double: value);
 * `PaperWindow/PaperWindow.paper`: the bundled X11 window library; `install.sh`
   compiles it to `/lib/paper/PaperWindow.o`, and `examples/paperwindow.paper`
   demonstrates exported struct/method use without hanging headless.
+* `sockets/sockets.paper`: the bundled raw-syscall Linux socket library;
+  `sockets/http.paper` is its HTTP/1.x companion. `install.sh` compiles both to
+  `/lib/paper/sockets.o` and `/lib/paper/http.o` (sockets first, because `http`
+  imports it); `sockets/test.sh` covers TCP, UDP, IPv6, Unix, DNS, proxy,
+  multicast, descriptor passing and HTTP, and `sockets/README.md` documents the
+  API and the deliberate absence of TLS.
 * `install.sh`: builds the compiler, installs `/bin/paper`, compiles every
   `math/*.paper`, `libs/*.paper`, `PaperWindow/*.paper`,
-  `StringMath/*.paper` and `Threads/*.paper` into the library store, and
+  `StringMath/*.paper`, `Threads/*.paper` and `sockets/*.paper` into the
+  library store, and
   installs the merged `paper_runtime.o` both in the store and next to the
   compiler (so the driver
   prefers the runtime that shipped with that binary). `PAPER_BINDIR` and

@@ -1,0 +1,52 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>sockets<IMPORT>
+
+function<int> main() {
+    // IPv6 loopback. Skip cleanly on kernels or namespaces without it.
+    Sockets.Socket server;
+    if (server.tcp6() == false) {
+        print("ipv6 skipped");
+        return 0;
+    };
+    int64 code = server.bind_ipv6("::1", 0);
+    if (code != 0) {
+        if (server.error() == 97 || server.error() == 99) {
+            print("ipv6 skipped");
+            return 0;
+        };
+        panic("bind6: " + server.error_text());
+    };
+    if (server.listen(4) != 0) panic("listen: " + server.error_text());
+    if (server.local_address() != "::1") panic("local: " + server.local_address());
+    int64 port = server.local_port();
+    if (port <= 0) panic("port");
+
+    Sockets.Socket client;
+    if (client.tcp6() == false) panic("client tcp6: " + client.error_text());
+    if (client.connect_ipv6("::1", port) != 0) panic("connect6: " + client.error_text());
+    Sockets.Socket accepted = server.accept();
+    if (accepted.valid() == false) panic("accept6: " + server.error_text());
+    if (client.send_all("v6") != 2) panic("send6");
+    if (accepted.recv(16) != "v6") panic("recv6");
+    if (accepted.peer_address() != "::1") panic("peer6: " + accepted.peer_address());
+    accepted.close();
+    client.close();
+
+    // connect_any with a literal address must preserve the IPv6 family.
+    Sockets.Socket anyClient;
+    if (anyClient.connect_any("::1", port, 1000) != 0)
+        panic("connect_any6: " + anyClient.error_text());
+    Sockets.Socket anyAccepted = server.accept();
+    if (anyAccepted.valid() == false) panic("accept any6");
+    if (anyClient.send_all("any6") != 4) panic("send any6");
+    if (anyAccepted.recv(8) != "any6") panic("recv any6");
+    anyAccepted.close();
+    anyClient.close();
+
+    server.close();
+
+    if (Sockets.is_ipv6("2001:db8::1") == false) panic("is_ipv6");
+    if (Sockets.is_ipv6("2001:db8::1::2")) panic("bad ipv6 accepted");
+    print("ipv6 ok");
+    return 0;
+};

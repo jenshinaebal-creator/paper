@@ -1,0 +1,58 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>sockets<IMPORT>
+
+function<int> main() {
+    // Bad literals fail before the kernel is called.
+    Sockets.Socket probe;
+    if (probe.tcp() == false) panic("tcp");
+    if (probe.connect_ipv4("999.1.1.1", 80) != -Sockets.ERR_INVALID)
+        panic("bad ipv4: " + probe.error_text());
+    if (probe.connect_ipv6("dead::beef::1", 80) != -Sockets.ERR_INVALID)
+        panic("bad ipv6");
+    probe.close();
+
+    // Refused connection on loopback.
+    Sockets.Socket server;
+    if (server.tcp() == false) panic("server tcp");
+    if (server.bind("127.0.0.1", 0) != 0) panic("bind");
+    if (server.listen(4) != 0) panic("listen");
+    int64 port = server.local_port();
+    Sockets.Socket client;
+    if (client.tcp() == false) panic("client tcp");
+    if (client.connect("127.0.0.1", port) != 0) panic("connect");
+    Sockets.Socket accepted = server.accept();
+    if (accepted.valid() == false) panic("accept");
+    client.close();
+    accepted.close();
+    server.close();
+
+    Sockets.Socket late;
+    if (late.tcp() == false) panic("late tcp");
+    int64 code = late.connect("127.0.0.1", port);
+    if (code >= 0) panic("connected to a closed port");
+    if (late.error() == 0) panic("no errno recorded");
+    late.close();
+
+    // Non-blocking receive reports EAGAIN and poll reports no readability.
+    Sockets.Socket left;
+    Sockets.Socket right;
+    if (left.tcp() == false || right.tcp() == false) panic("pair tcp");
+    if (left.bind("127.0.0.1", 0) != 0) panic("pair bind");
+    if (left.listen(1) != 0) panic("pair listen");
+    if (right.connect("127.0.0.1", left.local_port()) != 0) panic("pair connect");
+    Sockets.Socket peer = left.accept();
+    if (peer.valid() == false) panic("pair accept");
+    if (peer.set_nonblocking(true) == false) panic("nonblocking");
+    string buffer = alloc(64);
+    if (peer.recv_into(buffer, 64) != -11) panic("nonblocking recv: " + peer.error_text());
+    if (peer.wait_readable(10)) panic("poll readable");
+    if (right.send_all("ready") != 5) panic("send");
+    if (peer.wait_readable(1000) == false) panic("poll not readable");
+    if (peer.recv(64) != "ready") panic("recv");
+
+    peer.close();
+    right.close();
+    left.close();
+    print("errors ok");
+    return 0;
+};

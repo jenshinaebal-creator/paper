@@ -1,0 +1,35 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>sockets<IMPORT>
+
+function<int> main() {
+    Sockets.Socket server;
+    if (server.udp() == false) panic("udp: " + server.error_text());
+    if (server.bind("127.0.0.1", 0) != 0) panic("bind: " + server.error_text());
+    int64 port = server.local_port();
+    if (port <= 0) panic("port");
+
+    Sockets.Socket client;
+    if (client.udp() == false) panic("client udp: " + client.error_text());
+    if (client.send_to("127.0.0.1", port, "datagram") != 8)
+        panic("send_to: " + client.error_text());
+
+    Sockets.Datagram request = server.recv_from(4096);
+    if (request.length != 8) panic("recv_from: " + server.error_text());
+    if (request.address != "127.0.0.1") panic("from: " + request.address);
+    if (request.port != client.local_port()) panic("from port");
+    if (request.data.to_string() != "datagram")
+        panic("payload: " + request.data.to_string());
+
+    if (server.send_to_bytes(request.address, request.port, request.data) != 8)
+        panic("reply: " + server.error_text());
+    bytes reply = client.recv_bytes(4096);
+    if (reply.to_string() != "datagram") panic("reply data: " + reply.to_string());
+
+    if (server.wait_readable(10)) panic("empty readable");
+    if (client.wait_writable(1000) == false) panic("not writable");
+
+    client.close();
+    server.close();
+    print("udp ok");
+    return 0;
+};

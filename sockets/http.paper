@@ -1,0 +1,280 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Vector<IMPORT>
+<IMPORT>Maps<IMPORT>
+<IMPORT>sockets<IMPORT>
+
+// Minimal HTTP/1.x client on top of the sockets library. No TLS: use it with
+// plain HTTP, a CONNECT/SOCKS tunnel, or a local TLS terminator.
+//
+// Requests are sent as HTTP/1.0 with `Connection: close`, which keeps the
+// response framing simple (servers answer with Content-Length or EOF). The
+// parser still understands chunked responses and binary bodies.
+
+namespace Http {
+
+const int64 ERR_PROTOCOL = 1002;
+const int64 MAX_BODY = 67108864;
+
+struct Response {
+    int64 status = 0;
+    string reason = "";
+    string version = "";
+    Map<string,string> headers;
+    bytes body;
+    int64 error = 0;
+}
+
+private function<bool> digits_only(string: text) {
+    int64 length = strlen(text);
+    if (length == 0) return false;
+    int64 index = 0;
+    while (index < length) {
+        int ch = int: text[index];
+        if (ch < 48 || ch > 57) return false;
+        index += 1;
+    };
+    return true;
+};
+
+private function<string> lower_ascii(string: text) {
+    bytes out = bytes_alloc(0);
+    int64 length = strlen(text);
+    int64 index = 0;
+    while (index < length) {
+        int ch = int: text[index];
+        if (ch >= 65 && ch <= 90) ch += 32;
+        out.append_char(char: ch);
+        index += 1;
+    };
+    return out.to_string();
+};
+
+// Read the header block one byte at a time so no body bytes are consumed.
+private function<string> read_header(Sockets.Socket: socket, int64: limit) {
+    string header = "";
+    while (strlen(header) < limit) {
+        string one = socket.recv(1);
+        if (one == "") return "";
+        header = header + one;
+        if (string_ends_with(header, "\r\n\r\n")) return header;
+    };
+    return "";
+};
+
+private function<void> parse_headers(Response: result, string: header) {
+    int64 length = strlen(header);
+    if (length < 4) return;
+    string block = string_slice(header, 0, length - 2);
+    Vector<string> lines = string_split(block, "\r\n");
+    if (lines.length() == 0) return;
+    string first = lines[0];
+    int64 firstSpace = string_find(first, " ");
+    if (firstSpace >= 0) {
+        result.version = string_slice(first, 0, firstSpace);
+        string rest = string_slice(first, firstSpace + 1, strlen(first));
+        int64 secondSpace = string_find(rest, " ");
+        string statusText = rest;
+        if (secondSpace >= 0) {
+            statusText = string_slice(rest, 0, secondSpace);
+            result.reason = string_slice(rest, secondSpace + 1, strlen(rest));
+        };
+        if (digits_only(statusText)) result.status = int: parse_int(statusText, 10);
+    };
+    int64 index = 1;
+    while (index < lines.length()) {
+        string line = lines[index];
+        int64 colon = string_find(line, ":");
+        if (colon > 0) {
+            string name = lower_ascii(string_trim(
+                string_slice(line, 0, colon)));
+            string value = string_trim(
+                string_slice(line, colon + 1, strlen(line)));
+            if (name != "") result.headers.set(name, value);
+        };
+        index += 1;
+    };
+};
+
+private function<int64> find_crlf(bytes: data, int64: from) {
+    int64 index = from;
+    while (index + 1 < data.length()) {
+        if (int: data[index] == 13 && int: data[index + 1] == 10)
+            return index;
+        index += 1;
+    };
+    return -1;
+};
+
+// Parse a chunk-size line; hex digits until ';' or the line end.
+private function<int64> chunk_size(bytes: data, int64: start, int64: end) {
+    if (start >= end) return -1;
+    int64 value = 0;
+    int64 index = start;
+    int64 digits = 0;
+    while (index < end) {
+        int ch = int: data[index];
+        if (ch == 59) break;             // ';' chunk extension
+        int64 digit = -1;
+        if (ch >= 48 && ch <= 57) digit = ch - 48;
+        else if (ch >= 97 && ch <= 102) digit = ch - 87;
+        else if (ch >= 65 && ch <= 70) digit = ch - 55;
+        else return -1;
+        value = value * 16 + digit;
+        if (value > MAX_BODY) return -1;
+        digits += 1;
+        index += 1;
+    };
+    if (digits == 0) return -1;
+    return value;
+};
+
+private function<bytes> read_chunked(Sockets.Socket: socket, Response: result) {
+    bytes pending = bytes_alloc(0);
+    bytes body = bytes_alloc(0);
+    int64 position = 0;
+    while (true) {
+        int64 lineEnd = find_crlf(pending, position);
+        while (lineEnd < 0) {
+            bytes more = socket.recv_bytes(8192);
+            if (more.length() == 0) {
+                if (socket.error() != 0) result.error = socket.error();
+                else result.error = ERR_PROTOCOL;
+                return body;
+            };
+            pending.append_bytes(more);
+            lineEnd = find_crlf(pending, position);
+        };
+        int64 size = chunk_size(pending, position, lineEnd);
+        if (size < 0) {
+            result.error = ERR_PROTOCOL;
+            return body;
+        };
+        position = lineEnd + 2;
+        if (size == 0) return body;
+        if (body.length() + size > MAX_BODY) {
+            result.error = ERR_PROTOCOL;
+            return body;
+        };
+        while (pending.length() < position + size + 2) {
+            bytes more = socket.recv_bytes(8192);
+            if (more.length() == 0) {
+                if (socket.error() != 0) result.error = socket.error();
+                else result.error = ERR_PROTOCOL;
+                return body;
+            };
+            pending.append_bytes(more);
+        };
+        int64 index = 0;
+        while (index < size) {
+            body.append_char(char: pending[position + index]);
+            index += 1;
+        };
+        position += size + 2;
+    };
+    return body;
+};
+
+private function<bytes> read_body(Sockets.Socket: socket, Response: result) {
+    if (result.status == 204 || result.status == 304) return bytes_alloc(0);
+    string transfer = lower_ascii(result.headers.get("transfer-encoding"));
+    if (string_contains(transfer, "chunked"))
+        return read_chunked(socket, result);
+
+    string lengthText = result.headers.get("content-length");
+    if (digits_only(lengthText)) {
+        int64 remaining = parse_int(lengthText, 10);
+        if (remaining < 0 || remaining > MAX_BODY) {
+            result.error = ERR_PROTOCOL;
+            return bytes_alloc(0);
+        };
+        bytes body = bytes_alloc(0);
+        while (remaining > 0) {
+            bytes chunk = socket.recv_bytes(remaining);
+            if (chunk.length() == 0) {
+                if (socket.error() != 0) result.error = socket.error();
+                else result.error = ERR_PROTOCOL;
+                break;
+            };
+            body.append_bytes(chunk);
+            remaining -= chunk.length();
+        };
+        return body;
+    };
+
+    bytes body = bytes_alloc(0);
+    while (true) {
+        bytes chunk = socket.recv_bytes(8192);
+        if (chunk.length() == 0) break;
+        if (body.length() + chunk.length() > MAX_BODY) {
+            result.error = ERR_PROTOCOL;
+            break;
+        };
+        body.append_bytes(chunk);
+    };
+    return body;
+};
+
+// Send a request on an already-connected socket. This is the entry point for
+// proxy tunnels and tests; the socket is not closed here.
+function<Response> request_on(Sockets.Socket: socket, string: method,
+                       string: host, string: path,
+                       Vector<string>: extra_headers) {
+    Response result;
+    string request = method + " " + path + " HTTP/1.0\r\n"
+                   + "Host: " + host + "\r\n"
+                   + "User-Agent: paper-http\r\n"
+                   + "Accept: */*\r\n"
+                   + "Connection: close\r\n";
+    int64 index = 0;
+    while (index < extra_headers.length()) {
+        request = request + extra_headers[index] + "\r\n";
+        index += 1;
+    };
+    request = request + "\r\n";
+
+    int64 code = socket.send_all(request);
+    if (code < 0) {
+        result.error = socket.error();
+        if (result.error == 0) result.error = -code;
+        return result;
+    };
+    string header = read_header(socket, 65536);
+    if (header == "") {
+        result.error = socket.error();
+        if (result.error == 0) result.error = ERR_PROTOCOL;
+        return result;
+    };
+    parse_headers(result, header);
+    if (result.status == 0) {
+        result.error = ERR_PROTOCOL;
+        return result;
+    };
+    result.body = read_body(socket, result);
+    return result;
+};
+
+function<Response> get_at(string: host, int64: port, string: path) {
+    Response result;
+    Sockets.Socket socket;
+    if (socket.tcp() == false) {
+        result.error = socket.error();
+        return result;
+    };
+    int64 code = socket.connect_any(host, port, 5000);
+    if (code != 0) {
+        result.error = socket.error();
+        if (result.error == 0) result.error = -code;
+        socket.close();
+        return result;
+    };
+    Vector<string> none;
+    result = request_on(socket, "GET", host, path, none);
+    socket.close();
+    return result;
+};
+
+function<Response> get(string: host, string: path) {
+    return get_at(host, 80, path);
+};
+
+}

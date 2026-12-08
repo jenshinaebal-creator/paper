@@ -1,0 +1,33 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>sockets<IMPORT>
+
+function<int> main() {
+    if (Sockets.is_ipv4("10.0.0.1") == false) panic("is_ipv4");
+    if (Sockets.is_ipv4("10.0.0.256")) panic("bad ipv4 accepted");
+    if (Sockets.is_ipv6("::1") == false) panic("is_ipv6");
+    if (Sockets.is_ipv6("127.0.0.1")) panic("ipv4 accepted as ipv6");
+
+    if (Sockets.resolve4("127.0.0.1") != "127.0.0.1") panic("literal v4");
+    if (Sockets.resolve6("::1") != "::1") panic("literal v6");
+    if (Sockets.resolve4("::1") != "") panic("v6 through resolve4");
+    if (Sockets.resolve6("127.0.0.1") != "") panic("v4 through resolve6");
+
+    // localhost comes from /etc/hosts on every normal Linux system.
+    string loopback = Sockets.resolve4("localhost");
+    if (loopback != "") {
+        if (Sockets.is_ipv4(loopback) == false)
+            panic("localhost resolved to: " + loopback);
+    };
+
+    // Shape-check any live DNS answer instead of depending on the network.
+    string example = Sockets.resolve("example.com");
+    if (example != "") {
+        if (Sockets.is_ipv4(example) == false && Sockets.is_ipv6(example) == false)
+            panic("dns answer: " + example);
+    };
+
+    if (Sockets.errno_text(111) != "connection refused") panic("errno_text");
+    if (Sockets.errno_text(0) != "success") panic("errno_text 0");
+    print("dns ok");
+    return 0;
+};

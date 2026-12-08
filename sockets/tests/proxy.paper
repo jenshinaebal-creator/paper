@@ -1,0 +1,140 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Vector<IMPORT>
+<IMPORT>sockets<IMPORT>
+
+function<bool> same_bytes(bytes: left, bytes: right) {
+    if (left.length() != right.length()) return false;
+    int64 index = 0;
+    while (index < left.length()) {
+        if (int: left[index] != int: right[index]) return false;
+        index += 1;
+    };
+    return true;
+};
+
+function<bytes> socks_reply(int64: addressType) {
+    bytes reply = bytes_alloc(0);
+    reply.append_char(char: 5);
+    reply.append_char(char: 0);
+    reply.append_char(char: 0);
+    reply.append_char(char: addressType);
+    if (addressType == 1) {
+        reply.append_char(char: 127);
+        reply.append_char(char: 0);
+        reply.append_char(char: 0);
+        reply.append_char(char: 1);
+    } else {
+        int64 index = 0;
+        while (index < 16) {
+            reply.append_char(char: 0);
+            index += 1;
+        };
+    };
+    reply.append_char(char: 0);
+    reply.append_char(char: 80);
+    return reply;
+};
+
+function<int> main() {
+    // SOCKS5, no authentication, domain target.
+    Sockets.SocketPair channel = Sockets.unix_pair();
+    if (channel.error != 0) panic("pair");
+    bytes greetingReply = bytes_alloc(0);
+    greetingReply.append_char(char: 5);
+    greetingReply.append_char(char: 0);
+    channel.second.send_bytes(greetingReply);
+    bytes requestReply = socks_reply(1);
+    channel.second.send_bytes(requestReply);
+
+    if (channel.first.socks5_handshake("example.com", 80, "", "") != 0)
+        panic("socks5: " + channel.first.error_text());
+
+    bytes expectedRequest = bytes_alloc(0);
+    expectedRequest.append_char(char: 5);     // greeting: version, method count
+    expectedRequest.append_char(char: 1);
+    expectedRequest.append_char(char: 0);     // no authentication
+    expectedRequest.append_char(char: 5);
+    expectedRequest.append_char(char: 1);
+    expectedRequest.append_char(char: 0);
+    expectedRequest.append_char(char: 3);
+    expectedRequest.append_char(char: 11);
+    expectedRequest.append_string("example.com");
+    expectedRequest.append_char(char: 0);
+    expectedRequest.append_char(char: 80);
+    bytes seen = channel.second.recv_bytes(128);
+    if (same_bytes(seen, expectedRequest) == false)
+        panic("socks5 request bytes");
+    channel.first.close();
+    channel.second.close();
+
+    // SOCKS5 with username/password and an IPv4 target.
+    Sockets.SocketPair authChannel = Sockets.unix_pair();
+    if (authChannel.error != 0) panic("auth pair");
+    bytes methods = bytes_alloc(0);
+    methods.append_char(char: 5);
+    methods.append_char(char: 2);
+    authChannel.second.send_bytes(methods);
+    bytes authOk = bytes_alloc(0);
+    authOk.append_char(char: 1);
+    authOk.append_char(char: 0);
+    authChannel.second.send_bytes(authOk);
+    bytes authReply = socks_reply(1);
+    authChannel.second.send_bytes(authReply);
+    if (authChannel.first.socks5_handshake("1.2.3.4", 53, "user", "pass") != 0)
+        panic("socks5 auth: " + authChannel.first.error_text());
+
+    bytes expectedAuth = bytes_alloc(0);
+    expectedAuth.append_char(char: 5);
+    expectedAuth.append_char(char: 2);
+    expectedAuth.append_char(char: 0);
+    expectedAuth.append_char(char: 2);        // greeting
+    expectedAuth.append_char(char: 1);
+    expectedAuth.append_char(char: 4);
+    expectedAuth.append_string("user");
+    expectedAuth.append_char(char: 4);
+    expectedAuth.append_string("pass");
+    expectedAuth.append_char(char: 5);
+    expectedAuth.append_char(char: 1);
+    expectedAuth.append_char(char: 0);
+    expectedAuth.append_char(char: 1);        // request, atyp IPv4
+    expectedAuth.append_char(char: 1);
+    expectedAuth.append_char(char: 2);
+    expectedAuth.append_char(char: 3);
+    expectedAuth.append_char(char: 4);
+    expectedAuth.append_char(char: 0);
+    expectedAuth.append_char(char: 53);
+    bytes authSeen = authChannel.second.recv_bytes(128);
+    if (same_bytes(authSeen, expectedAuth) == false)
+        panic("socks5 auth bytes");
+    authChannel.first.close();
+    authChannel.second.close();
+
+    // HTTP CONNECT, accepted.
+    Sockets.SocketPair httpChannel = Sockets.unix_pair();
+    if (httpChannel.error != 0) panic("http pair");
+    httpChannel.second.send_bytes(bytes_from_string(
+        "HTTP/1.1 200 Connection established\r\n\r\n"));
+    if (httpChannel.first.http_proxy_handshake("example.com", 443, "Basic abc") != 0)
+        panic("http proxy: " + httpChannel.first.error_text());
+    bytes httpRequest = httpChannel.second.recv_bytes(512);
+    string text = httpRequest.to_string();
+    if (string_contains(text, "CONNECT example.com:443 HTTP/1.1\r\n") == false)
+        panic("http connect line");
+    if (string_contains(text, "Proxy-Authorization: Basic abc\r\n") == false)
+        panic("http authorization");
+    httpChannel.first.close();
+    httpChannel.second.close();
+
+    // HTTP CONNECT, rejected.
+    Sockets.SocketPair rejectChannel = Sockets.unix_pair();
+    if (rejectChannel.error != 0) panic("reject pair");
+    rejectChannel.second.send_bytes(bytes_from_string(
+        "HTTP/1.1 407 Proxy Authentication Required\r\n\r\n"));
+    if (rejectChannel.first.http_proxy_handshake("example.com", 443, "") != -Sockets.ERR_PROXY)
+        panic("http reject");
+    rejectChannel.first.close();
+    rejectChannel.second.close();
+
+    print("proxy ok");
+    return 0;
+};

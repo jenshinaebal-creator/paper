@@ -1,0 +1,68 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>Vector<IMPORT>
+<IMPORT>Maps<IMPORT>
+<IMPORT>sockets<IMPORT>
+<IMPORT>http<IMPORT>
+
+function<int> main() {
+    Sockets.SocketPair channel = Sockets.unix_pair();
+    if (channel.error != 0) panic("pair");
+    bytes response = bytes_from_string(
+        "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nX-Test: yes\r\n\r\nA");
+    response.append_char(char: 0);
+    response.append_string("B");
+    channel.second.send_bytes(response);
+
+    Vector<string> headers;
+    headers.append("X-Extra: 1");
+    Http.Response parsed = Http.request_on(channel.first, "GET",
+                                           "example.com", "/path", headers);
+    if (parsed.error != 0) panic("http: " + parsed.error);
+    if (parsed.status != 200) panic("status: " + parsed.status);
+    if (parsed.reason != "OK") panic("reason: " + parsed.reason);
+    if (parsed.version != "HTTP/1.1") panic("version: " + parsed.version);
+    if (parsed.headers.get("x-test") != "yes") panic("header");
+    if (parsed.body.length() != 3) panic("body length: " + parsed.body.length());
+    if (int: parsed.body[0] != 65) panic("body 0");
+    if (int: parsed.body[1] != 0) panic("body NUL");
+    if (int: parsed.body[2] != 66) panic("body 2");
+
+    string request = channel.second.recv_bytes(4096).to_string();
+    if (string_contains(request, "GET /path HTTP/1.0\r\n") == false)
+        panic("request line");
+    if (string_contains(request, "Host: example.com\r\n") == false)
+        panic("host header");
+    if (string_contains(request, "X-Extra: 1\r\n") == false)
+        panic("extra header");
+    channel.first.close();
+    channel.second.close();
+
+    Sockets.SocketPair chunked = Sockets.unix_pair();
+    if (chunked.error != 0) panic("chunked pair");
+    chunked.second.send_bytes(bytes_from_string(
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+        + "5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n"));
+    Vector<string> none;
+    Http.Response joined = Http.request_on(chunked.first, "GET",
+                                           "example.com", "/", none);
+    if (joined.error != 0) panic("chunked: " + joined.error);
+    if (joined.body.to_string() != "hello world")
+        panic("chunked body: " + joined.body.to_string());
+    chunked.first.close();
+    chunked.second.close();
+
+    Sockets.SocketPair empty = Sockets.unix_pair();
+    if (empty.error != 0) panic("empty pair");
+    empty.second.send_bytes(bytes_from_string(
+        "HTTP/1.1 204 No Content\r\nContent-Length: 5\r\n\r\n"));
+    Http.Response noContent = Http.request_on(empty.first, "GET",
+                                              "example.com", "/", none);
+    if (noContent.error != 0) panic("204: " + noContent.error);
+    if (noContent.status != 204) panic("204 status");
+    if (noContent.body.length() != 0) panic("204 body");
+    empty.first.close();
+    empty.second.close();
+
+    print("http ok");
+    return 0;
+};

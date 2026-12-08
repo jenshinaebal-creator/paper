@@ -1,0 +1,52 @@
+<IMPORT>MainLib<IMPORT>
+<IMPORT>sockets<IMPORT>
+
+function<int> main() {
+    Sockets.Socket server;
+    if (server.tcp() == false) panic("tcp: " + server.error_text());
+    if (server.set_reuse_address(true) == false) panic("reuse: " + server.error_text());
+    if (server.bind("127.0.0.1", 0) != 0) panic("bind: " + server.error_text());
+    if (server.listen(8) != 0) panic("listen: " + server.error_text());
+    int64 port = server.local_port();
+    if (port <= 0) panic("local_port");
+    if (server.local_address() != "127.0.0.1") panic("local_address: " + server.local_address());
+
+    Sockets.Socket client;
+    if (client.tcp() == false) panic("client tcp: " + client.error_text());
+    if (client.connect("127.0.0.1", port) != 0) panic("connect: " + client.error_text());
+
+    Sockets.Socket accepted = server.accept();
+    if (accepted.valid() == false) panic("accept: " + server.error_text());
+
+    if (client.send_all("ping") != 4) panic("send: " + client.error_text());
+    string request = accepted.recv(64);
+    if (request != "ping") panic("recv: [" + request + "]");
+
+    if (accepted.send_all("pong") != 4) panic("send2: " + accepted.error_text());
+    string reply = client.recv(64);
+    if (reply != "pong") panic("recv2: [" + reply + "]");
+
+    if (accepted.peer_address() != "127.0.0.1") panic("peer_address: " + accepted.peer_address());
+    if (accepted.peer_port() != client.local_port()) panic("peer_port");
+
+    Sockets.Datagram unused;
+    if (unused.length != 0) panic("datagram init");
+    if (unused.data.length() != 0) panic("datagram bytes init");
+
+    if (client.shutdown_write() != 0) panic("shutdown");
+    if (accepted.recv(16) != "") panic("eof");
+    accepted.close();
+    client.close();
+    server.close();
+    if (server.valid()) panic("close");
+
+    Sockets.Socket wildcard;
+    if (wildcard.tcp() == false) panic("wildcard tcp");
+    if (wildcard.bind("*", 0) != 0) panic("wildcard bind: " + wildcard.error_text());
+    if (wildcard.local_address() != "0.0.0.0")
+        panic("wildcard address: " + wildcard.local_address());
+    wildcard.close();
+
+    print("tcp ok");
+    return 0;
+};

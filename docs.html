@@ -793,6 +793,7 @@ function&lt;int&gt; main(int: argc, Vector&lt;string&gt;: argv) {
             <tr><td><code>Maps</code></td><td><code>Map&lt;K,V&gt;</code> type, literals, indexing, <code>find</code>, <code>get</code>, <code>has</code>, <code>set</code>, <code>length</code></td><td>Heap hash map with insertion-ordered entries. See <a href="#maps-library">Maps</a>.</td></tr>
             <tr><td><code>assembly</code></td><td><code>inline__asm__(...)</code> statement</td><td>Lowercase name; raw Intel-syntax assembly. See <a href="#inline-assembly">Inline assembly</a>.</td></tr>
             <tr><td><code>Threads</code></td><td><code>Threads.Thread</code>: <code>start</code>, <code>lock</code>, <code>stop</code>, <code>isRunning</code></td><td>Bundled pthread library (not built-in). See <a href="#threads">Threads</a>.</td></tr>
+            <tr><td><code>sockets</code>, <code>http</code></td><td><code>Sockets.Socket</code>, <code>Sockets.Datagram</code>, <code>Http.Response</code>, <code>Http.get</code></td><td>Bundled raw-syscall TCP/UDP/IPv6/Unix sockets and a plain-HTTP client (not built-in). See <a href="#sockets">Sockets and HTTP</a>.</td></tr>
             <tr><td>any other name</td><td>all exported functions from <code>Name.o</code></td><td>Compiled user library; see <a href="#libraries">Libraries</a>.</td></tr>
           </tbody>
         </table>
@@ -2310,6 +2311,43 @@ function&lt;int&gt; main() {
         <li>Out-parameters are not expressible in Paper, so <code>XQueryPointer</code>'s nine parameters live in the embedded C body. The rest of Xlib is called through the generated Paper-ABI bridge.</li>
         <li><code>examples/paperwindow.paper</code> takes an iteration cap from <code>argv[1]</code> and exits 1 with a message when no display is available; it never hangs headless.</li>
       </ul>
+
+      <h3 id="sockets">Sockets and HTTP</h3>
+      <p>
+        <code>sockets/sockets.paper</code> is a bundled Linux x86-64 TCP, UDP,
+        IPv6 and Unix-domain socket library implemented with raw
+        <code>syscall</code> instructions and <code>inline__asm__</code>. It has
+        no C interop at all; <code>install.sh</code> compiles it to
+        <code>/lib/paper/sockets.o</code>. <code>sockets/http.paper</code> is a
+        companion plain-HTTP/1.x client compiled to
+        <code>/lib/paper/http.o</code>.
+      </p>
+      <pre><code>&lt;IMPORT&gt;MainLib&lt;IMPORT&gt;
+&lt;IMPORT&gt;sockets&lt;IMPORT&gt;
+
+function&lt;int&gt; main() {
+    Sockets.Socket server;
+    server.tcp();
+    server.set_reuse_address(true);
+    server.bind("0.0.0.0", 6767);
+    server.listen(16);
+
+    while (true) {
+        Sockets.Socket client = server.accept();
+        if (client.valid() == false) continue;
+        client.send_all(client.recv(4096));
+        client.close();
+    };
+    return 0;
+};</code></pre>
+      <ul>
+        <li><code>Sockets.Socket</code>: <code>tcp</code>/<code>tcp6</code>/<code>udp</code>/<code>udp6</code>/<code>unix_stream</code>/<code>unix_dgram</code>, <code>connect</code>, <code>connect_any</code> (dual-stack over all AAAA then A answers), <code>connect_ipv4/6</code>, <code>connect_unix</code>, <code>bind*</code>, <code>listen</code>, <code>accept</code>, <code>send*</code>/<code>recv*</code>, <code>shutdown*</code>, socket options, multicast membership, <code>wait_readable/writable</code>, <code>local_*</code>/<code>peer_*</code>.</li>
+        <li>Descriptor passing: <code>send_fd</code>/<code>send_fds</code> and <code>recv_fds</code> carry SCM_RIGHTS descriptors and SCM_CREDENTIALS; <code>peer_credentials</code> reads <code>SO_PEERCRED</code>. <code>SocketPair</code>, <code>Datagram</code> and <code>ReceivedMessage</code> are exported structs.</li>
+        <li>DNS is in-library: <code>/etc/hosts</code>, search domains and <code>ndots</code>, A/AAAA over UDP, CNAME following, and TCP retry on truncated answers. Helpers: <code>resolve4/6</code>, <code>resolve_all4/6</code>, <code>resolve</code>, <code>lookup4_at</code>/<code>lookup6_at</code>, <code>resolve4_at</code>/<code>resolve6_at</code>, <code>search_domains</code>, <code>ndots</code>.</li>
+        <li>Proxy support: <code>connect_socks5</code>/<code>socks5_handshake</code> and <code>connect_http_proxy</code>/<code>http_proxy_handshake</code>.</li>
+        <li><code>Http.Response</code> carries status, reason, lower-cased headers, a binary-safe body and an error; <code>Http.get</code>, <code>Http.get_at</code> and <code>Http.request_on</code> parse Content-Length, chunked encoding and EOF-framed bodies.</li>
+        <li>TLS is deliberately not implemented: a correct pure-Paper TLS stack needs X25519/ECDHE, AEAD and X.509 chain validation. The HTTP client is plain HTTP; terminate TLS outside the program. Full API and scope notes: <code>sockets/README.md</code>.</li>
+      </ul>
     </section>
 
     <section>
@@ -2482,6 +2520,7 @@ PAPER_BIN=src/.build/stage1/paperc1 ./tests/run.sh
             <tr><td><code>tests/</code></td><td>End-to-end cases, error cases and expected output; <code>make test</code>.</td></tr>
             <tr><td><code>benchmarks/</code></td><td>PaperDB implemented in C++ (<code>-O3</code>) and Paper; <code>run.sh</code>, <code>SPEC.md</code> and CSV data generation.</td></tr>
             <tr><td><code>Threads/</code></td><td>Bundled pthread library (<code>Threads.Thread</code>) compiled into the library store by <code>install.sh</code>.</td></tr>
+            <tr><td><code>sockets/</code></td><td>Bundled raw-syscall Linux socket library (<code>sockets</code>) plus its plain-HTTP companion (<code>http</code>); <code>build.sh</code> and <code>test.sh</code> live there.</td></tr>
             <tr><td><code>StringMath/</code>, <code>PaperWindow/</code>, <code>math/</code></td><td>Other bundled libraries compiled into the store by <code>install.sh</code>.</td></tr>
           </tbody>
         </table>
